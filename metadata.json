@@ -1,0 +1,6 @@
+{
+  "name": "Meridian People",
+  "description": "Executive Attendance, Work Schedule & Leave Management System",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
