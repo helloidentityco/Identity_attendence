@@ -75,9 +75,7 @@ export const users = pgTable(
     email: varchar('email', { length: 255 }).notNull().unique(),
     passwordHash: text('password_hash').notNull(),
     role: userRoleEnum('role').notNull().default('employee'),
-    department: varchar('department', { length: 100 })
-      .notNull()
-      .default('General'),
+    department: varchar('department', { length: 100 }).default(''),
     designation: varchar('designation', { length: 120 })
       .notNull()
       .default('Staff'),
@@ -199,6 +197,8 @@ export const attendanceLogs = pgTable(
     checkOutAt: timestamp('check_out_at', { withTimezone: true }),
     status: attendanceStatusEnum('status').notNull(),
     lateMinutes: integer('late_minutes').notNull().default(0),
+    lateOffsetMinutes: integer('late_offset_minutes').notNull().default(0),
+    overtimeMinutes: integer('overtime_minutes').notNull().default(0),
     markedBy: attendanceMarkedByEnum('marked_by').notNull().default('self'),
     markedByUserId: uuid('marked_by_user_id').references(() => users.id, {
       onDelete: 'set null',
@@ -207,6 +207,7 @@ export const attendanceLogs = pgTable(
       () => leaveRequests.id,
       { onDelete: 'set null' }
     ),
+    leaveType: leaveTypeEnum('leave_type'),
     notes: text('notes'),
     createdAt: timestamp('created_at', { withTimezone: true })
       .defaultNow()
@@ -227,6 +228,14 @@ export const attendanceLogs = pgTable(
       table.attendanceDate
     ),
     check('attendance_late_minutes_non_negative', sql`${table.lateMinutes} >= 0`),
+    check(
+      'attendance_late_offset_non_negative',
+      sql`${table.lateOffsetMinutes} >= 0`
+    ),
+    check(
+      'attendance_overtime_non_negative',
+      sql`${table.overtimeMinutes} >= 0`
+    ),
     check(
       'attendance_checkout_after_checkin',
       sql`${table.checkOutAt} IS NULL OR (${table.checkInAt} IS NOT NULL AND ${table.checkOutAt} >= ${table.checkInAt})`
@@ -374,6 +383,18 @@ export const qrAttendanceTokens = pgTable(
 );
 
 // ---------------------------------------------------------------------------
+// 6. Designations (Admin-managed roles / job titles)
+// ---------------------------------------------------------------------------
+
+export const designations = pgTable('designations', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  name: text('name').notNull().unique(),
+  createdAt: timestamp('created_at', { withTimezone: true })
+    .defaultNow()
+    .notNull(),
+});
+
+// ---------------------------------------------------------------------------
 // Drizzle Relations
 // ---------------------------------------------------------------------------
 
@@ -476,3 +497,6 @@ export type QrAttendanceToken = typeof qrAttendanceTokens.$inferSelect;
 export type NewQrAttendanceToken = typeof qrAttendanceTokens.$inferInsert;
 export type QrAttendanceAction =
   (typeof qrAttendanceActionEnum.enumValues)[number];
+
+export type DesignationRecord = typeof designations.$inferSelect;
+export type NewDesignationRecord = typeof designations.$inferInsert;

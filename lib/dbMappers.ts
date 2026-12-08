@@ -14,7 +14,7 @@ import {
   LeaveType,
 } from '@/types';
 import { PayrollSlipStatus } from '@/lib/payrollEngine';
-import { computeHoursWorked } from '@/lib/timeUtils';
+import { timeToMinutes } from '@/lib/timeUtils';
 
 export const KARACHI_TZ = 'Asia/Karachi';
 export const KARACHI_OFFSET = '+05:00';
@@ -97,6 +97,107 @@ export function toKarachiTimestamp(isoDate: string, hhmm: string): Date {
   return new Date(`${isoDate}T${hhmm}:00${KARACHI_OFFSET}`);
 }
 
+export function addDaysToIsoDate(isoDate: string, days: number): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  if (!y || !m || !d) return isoDate;
+  const dt = new Date(Date.UTC(y, m - 1, d + days));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+}
+
+/**
+ * Resolves exact shift start and end Date timestamps in Asia/Karachi (UTC+05:00).
+ * When scheduledEnd is '00:00', '24:00', or <= scheduledStart (overnight shift),
+ * shiftEndAt resolves to attendanceDate + 1 day.
+ */
+export function resolveShiftWindow(
+  attendanceDate: string,
+  scheduledStart: string,
+  scheduledEnd: string
+): { shiftStartAt: Date; shiftEndAt: Date } {
+  const shiftStartAt = toKarachiTimestamp(attendanceDate, scheduledStart);
+  const startMins = timeToMinutes(scheduledStart);
+  const endMins = timeToMinutes(scheduledEnd);
+  const crossesMidnight =
+    scheduledEnd === '00:00' ||
+    scheduledEnd === '24:00' ||
+    endMins <= startMins;
+
+  const endDate = crossesMidnight
+    ? addDaysToIsoDate(attendanceDate, 1)
+    : attendanceDate;
+  const normalizedEndHHMM = scheduledEnd === '24:00' ? '00:00' : scheduledEnd;
+  const shiftEndAt = toKarachiTimestamp(endDate, normalizedEndHHMM);
+
+  return { shiftStartAt, shiftEndAt };
+}
+
+/**
+ * Resolves an HH:mm checkout time string relative to attendanceDate and checkInAt,
+ * rolling over to attendanceDate + 1 day if the HH:mm falls earlier than checkInAt.
+ */
+export function resolveCheckoutTimestamp(
+  attendanceDate: string,
+  checkInAt: Date | null,
+  checkOutHHMM: string
+): Date {
+  const sameDay = toKarachiTimestamp(attendanceDate, checkOutHHMM);
+  if (checkInAt && sameDay.getTime() < checkInAt.getTime()) {
+    return toKarachiTimestamp(
+      addDaysToIsoDate(attendanceDate, 1),
+      checkOutHHMM
+    );
+  }
+  return sameDay;
+}
+
+/**
+ * Computes elapsed hours worked directly from check-in and check-out Date timestamps.
+ */
+export function computeHoursWorkedFromTimestamps(
+  checkInAt: Date | string | null | undefined,
+  checkOutAt: Date | string | null | undefined
+): number {
+  if (!checkInAt || !checkOutAt) return 0;
+  const inDate = checkInAt instanceof Date ? checkInAt : new Date(checkInAt);
+  const outDate = checkOutAt instanceof Date ? checkOutAt : new Date(checkOutAt);
+  const diffMs = outDate.getTime() - inDate.getTime();
+  if (!Number.isFinite(diffMs) || diffMs <= 0) return 0;
+  return Number((diffMs / 3_600_000).toFixed(2));
+}
+
+/**
+ * Applies post-shift / post-midnight minutes to cover check-in lateness first,
+ * then credits any remaining extra minutes as overtime.
+ */
+export function computeLateOffsetAndOvertime(params: {
+  lateMinutes: number;
+  checkOutAt: Date;
+  shiftEndAt: Date;
+}): {
+  extraMinutes: number;
+  lateOffsetMinutes: number;
+  effectiveLateMinutes: number;
+  overtimeMinutes: number;
+} {
+  const lateMins = Math.max(0, Math.floor(params.lateMinutes || 0));
+  const extraMinutes = Math.max(
+    0,
+    Math.floor(
+      (params.checkOutAt.getTime() - params.shiftEndAt.getTime()) / 60000
+    )
+  );
+  const lateOffsetMinutes = Math.min(lateMins, extraMinutes);
+  const effectiveLateMinutes = Math.max(0, lateMins - lateOffsetMinutes);
+  const overtimeMinutes = Math.max(0, extraMinutes - lateOffsetMinutes);
+
+  return {
+    extraMinutes,
+    lateOffsetMinutes,
+    effectiveLateMinutes,
+    overtimeMinutes,
+  };
+}
+
 export function timestampToKarachiHHMM(
   ts: Date | string | null | undefined
 ): string | null {
@@ -177,7 +278,7 @@ export function mapDbUserToEmployee(
     // Never expose password hashes or salts to the client
     passwordSalt: '',
     passwordHash: '',
-    department: row.department,
+    department: row.department ?? '',
     designation: row.designation,
     monthlyBaseSalary: includeSalary ? Number(row.monthlyBaseSalary) || 0 : 0,
     schedule: {
@@ -243,7 +344,15 @@ export function mapUiAttendanceStatusToDb(
 export function mapDbAttendanceToUi(row: AttendanceLogRecord): AttendanceRecord {
   const checkInTime = timestampToKarachiHHMM(row.checkInAt);
   const checkOutTime = timestampToKarachiHHMM(row.checkOutAt);
-  const hoursWorked = computeHoursWorked(checkInTime, checkOutTime);
+  const checkOutIsoDate = timestampToKarachiIsoDate(row.checkOutAt);
+  const hoursWorked = computeHoursWorkedFromTimestamps(
+    row.checkInAt,
+    row.checkOutAt
+  );
+  const lateMinutes = row.lateMinutes ?? 0;
+  const lateOffsetMinutes = row.lateOffsetMinutes ?? 0;
+  const effectiveLateMinutes = Math.max(0, lateMinutes - lateOffsetMinutes);
+  const overtimeMinutes = row.overtimeMinutes ?? 0;
 
   return {
     id: row.id,
@@ -254,7 +363,14 @@ export function mapDbAttendanceToUi(row: AttendanceLogRecord): AttendanceRecord 
     checkInTime,
     checkOutTime,
     status: mapDbAttendanceStatusToUi(row.status),
-    lateMinutes: row.lateMinutes ?? 0,
+    leaveType: row.leaveType ? mapDbLeaveTypeToUi(row.leaveType) : null,
+    lateMinutes,
+    lateOffsetMinutes,
+    effectiveLateMinutes,
+    overtimeMinutes,
+    isNextDayCheckout: Boolean(
+      checkOutIsoDate && checkOutIsoDate > row.attendanceDate
+    ),
     hoursWorked,
     notes: row.notes ?? undefined,
   };
@@ -292,6 +408,31 @@ export function mapUiLeaveTypeToDb(leaveType: LeaveType): DbLeaveType | null {
     case 'Personal Leave':
       return 'personal_leave';
     case 'Emergency Leave':
+      return 'emergency_leave';
+    default:
+      return null;
+  }
+}
+
+export function parseLeaveTypeInput(raw: unknown): DbLeaveType | null {
+  if (typeof raw !== 'string') return null;
+  const normalized = raw.trim().toLowerCase();
+  switch (normalized) {
+    case 'annual leave':
+    case 'annual_leave':
+    case 'annual':
+      return 'annual_leave';
+    case 'sick leave':
+    case 'sick_leave':
+    case 'sick':
+      return 'sick_leave';
+    case 'personal leave':
+    case 'personal_leave':
+    case 'personal':
+      return 'personal_leave';
+    case 'emergency leave':
+    case 'emergency_leave':
+    case 'emergency':
       return 'emergency_leave';
     default:
       return null;

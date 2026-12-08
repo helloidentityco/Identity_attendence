@@ -1,14 +1,17 @@
 import { eq } from 'drizzle-orm';
 import { attendanceLogs, db } from '@/db';
 import {
+  computeLateOffsetAndOvertime,
   isValidHHMM,
   isValidUuid,
   mapDbAttendanceToUi,
   mapUiAttendanceStatusToDb,
+  parseLeaveTypeInput,
+  resolveCheckoutTimestamp,
+  resolveShiftWindow,
   toKarachiTimestamp,
 } from '@/lib/dbMappers';
 import { jsonNoStore, requireAdmin } from '@/lib/serverSession';
-import { timeToMinutes } from '@/lib/timeUtils';
 import { AttendanceStatus } from '@/types';
 
 export const dynamic = 'force-dynamic';
@@ -48,9 +51,12 @@ export async function PATCH(
 
     const body = (await request.json().catch(() => null)) as {
       status?: unknown;
+      payType?: unknown;
+      leaveType?: unknown;
       checkInTime?: unknown;
       checkOutTime?: unknown;
       notes?: unknown;
+      note?: unknown;
     } | null;
 
     if (!body || typeof body !== 'object') {
@@ -59,18 +65,30 @@ export async function PATCH(
 
     let nextDbStatus = existing.status;
     if (body.status !== undefined) {
-      if (
-        typeof body.status !== 'string' ||
-        !ALLOWED_STATUSES.includes(body.status as AttendanceStatus)
-      ) {
+      const rawStatus =
+        typeof body.status === 'string' ? body.status.trim() : '';
+      let resolvedUiStatus: AttendanceStatus | null = null;
+      if (rawStatus === 'Present' || rawStatus === 'On Time') {
+        resolvedUiStatus = 'On Time';
+      } else if (rawStatus === 'Leave') {
+        resolvedUiStatus =
+          body.payType === 'unpaid' ? 'Unpaid Leave' : 'Paid Leave';
+      } else if (ALLOWED_STATUSES.includes(rawStatus as AttendanceStatus)) {
+        resolvedUiStatus = rawStatus as AttendanceStatus;
+      }
+
+      if (!resolvedUiStatus) {
         return jsonNoStore({ error: 'Invalid attendance status.' }, 400);
       }
-      nextDbStatus = mapUiAttendanceStatusToDb(body.status as AttendanceStatus);
+      nextDbStatus = mapUiAttendanceStatusToDb(resolvedUiStatus);
     }
 
     let nextCheckInAt = existing.checkInAt;
     let nextCheckOutAt = existing.checkOutAt;
     let nextLateMinutes = existing.lateMinutes;
+    let nextLateOffsetMinutes = existing.lateOffsetMinutes ?? 0;
+    let nextOvertimeMinutes = existing.overtimeMinutes ?? 0;
+    let nextLeaveType = existing.leaveType ?? null;
 
     if (
       nextDbStatus === 'absent' ||
@@ -80,8 +98,34 @@ export async function PATCH(
       nextCheckInAt = null;
       nextCheckOutAt = null;
       nextLateMinutes = 0;
+      nextLateOffsetMinutes = 0;
+      nextOvertimeMinutes = 0;
+
+      if (nextDbStatus === 'absent') {
+        nextLeaveType = null;
+      } else if (body.leaveType !== undefined) {
+        const parsed = parseLeaveTypeInput(body.leaveType);
+        if (!parsed) {
+          return jsonNoStore(
+            {
+              error:
+                'Please select a valid Leave Type (Annual Leave, Sick Leave, Personal Leave, or Emergency Leave).',
+            },
+            400
+          );
+        }
+        nextLeaveType = parsed;
+      } else if (!nextLeaveType) {
+        return jsonNoStore(
+          {
+            error:
+              'Please select a valid Leave Type (Annual Leave, Sick Leave, Personal Leave, or Emergency Leave).',
+          },
+          400
+        );
+      }
     } else {
-      let checkInStr: string | null = null;
+      nextLeaveType = null;
       if (body.checkInTime === null || body.checkInTime === '') {
         nextCheckInAt = null;
       } else if (typeof body.checkInTime === 'string') {
@@ -92,7 +136,6 @@ export async function PATCH(
             400
           );
         }
-        checkInStr = trimmed;
         nextCheckInAt = toKarachiTimestamp(existing.attendanceDate, trimmed);
       }
 
@@ -106,7 +149,11 @@ export async function PATCH(
             400
           );
         }
-        nextCheckOutAt = toKarachiTimestamp(existing.attendanceDate, trimmed);
+        nextCheckOutAt = resolveCheckoutTimestamp(
+          existing.attendanceDate,
+          nextCheckInAt,
+          trimmed
+        );
       }
 
       if (nextCheckInAt && nextCheckOutAt && nextCheckOutAt < nextCheckInAt) {
@@ -116,32 +163,67 @@ export async function PATCH(
         );
       }
 
+      const { shiftStartAt, shiftEndAt } = resolveShiftWindow(
+        existing.attendanceDate,
+        existing.scheduledStart,
+        existing.scheduledEnd
+      );
+
       if (nextDbStatus === 'late') {
-        if (checkInStr) {
+        if (nextCheckInAt) {
           nextLateMinutes = Math.max(
             0,
-            timeToMinutes(checkInStr) - timeToMinutes(existing.scheduledStart)
+            Math.floor((nextCheckInAt.getTime() - shiftStartAt.getTime()) / 60000)
           );
         }
       } else {
         nextLateMinutes = 0;
       }
+
+      if (nextCheckOutAt) {
+        const calc = computeLateOffsetAndOvertime({
+          lateMinutes: nextLateMinutes,
+          checkOutAt: nextCheckOutAt,
+          shiftEndAt,
+        });
+        nextLateOffsetMinutes = calc.lateOffsetMinutes;
+        nextOvertimeMinutes = calc.overtimeMinutes;
+        if (
+          nextDbStatus === 'late' &&
+          nextLateMinutes > 0 &&
+          calc.effectiveLateMinutes === 0
+        ) {
+          nextDbStatus = 'on_time';
+        }
+      } else {
+        nextLateOffsetMinutes = 0;
+        nextOvertimeMinutes = 0;
+      }
     }
 
+    const rawNote =
+      body.notes !== undefined
+        ? body.notes
+        : body.note !== undefined
+          ? body.note
+          : undefined;
     const nextNotes =
-      body.notes === undefined
+      rawNote === undefined
         ? existing.notes
-        : typeof body.notes === 'string' && body.notes.trim()
-          ? body.notes.trim()
+        : typeof rawNote === 'string' && rawNote.trim()
+          ? rawNote.trim()
           : null;
 
     const [updated] = await db
       .update(attendanceLogs)
       .set({
         status: nextDbStatus,
+        leaveType: nextLeaveType,
         checkInAt: nextCheckInAt,
         checkOutAt: nextCheckOutAt,
         lateMinutes: nextLateMinutes,
+        lateOffsetMinutes: nextLateOffsetMinutes,
+        overtimeMinutes: nextOvertimeMinutes,
         notes: nextNotes,
         markedBy: 'admin',
         markedByUserId: adminUser.id,

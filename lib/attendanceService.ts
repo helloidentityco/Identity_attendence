@@ -7,16 +7,20 @@ import {
   type QrAttendanceAction,
 } from '@/db';
 import {
-  getKarachiTime24,
+  addDaysToIsoDate,
+  computeLateOffsetAndOvertime,
   getKarachiTodayIso,
   isValidHHMM,
   isValidIsoDate,
   isValidUuid,
   mapDbAttendanceToUi,
+  resolveCheckoutTimestamp,
+  resolveShiftWindow,
   toKarachiTimestamp,
 } from '@/lib/dbMappers';
-import { timeToMinutes } from '@/lib/timeUtils';
 import { AttendanceRecord } from '@/types';
+
+const CROSS_MIDNIGHT_OPEN_SHIFT_MAX_MS = 20 * 3_600_000;
 
 export type TodayAttendanceActionState =
   | QrAttendanceAction
@@ -37,15 +41,17 @@ export type AttendanceMutationResult =
     };
 
 /**
- * Inspects today's Asia/Karachi attendance row for an employee and returns
- * the next eligible self-service attendance action.
+ * Finds an active open shift (checked in, not yet checked out) for today
+ * in Asia/Karachi, or from yesterday if checked in within the last 20 hours
+ * (supports post-midnight checkouts after 12:00 AM PKT).
  */
-export async function getEmployeeTodayAttendanceAction(
-  employeeId: string
-): Promise<TodayAttendanceActionState> {
-  const today = getKarachiTodayIso();
+export async function findOpenAttendanceLog(
+  employeeId: string,
+  now: Date = new Date()
+): Promise<AttendanceLogRecord | null> {
+  const today = getKarachiTodayIso(now);
 
-  const [existing] = await db
+  const [todayLog] = await db
     .select()
     .from(attendanceLogs)
     .where(
@@ -56,19 +62,76 @@ export async function getEmployeeTodayAttendanceAction(
     )
     .limit(1);
 
-  if (!existing) {
-    return 'check_in';
+  if (todayLog) {
+    return todayLog.checkInAt && !todayLog.checkOutAt ? todayLog : null;
   }
 
-  if (existing.status === 'paid_leave' || existing.status === 'unpaid_leave') {
-    return 'on_leave';
+  const yesterday = addDaysToIsoDate(today, -1);
+  const [yesterdayLog] = await db
+    .select()
+    .from(attendanceLogs)
+    .where(
+      and(
+        eq(attendanceLogs.employeeId, employeeId),
+        eq(attendanceLogs.attendanceDate, yesterday)
+      )
+    )
+    .limit(1);
+
+  if (!yesterdayLog || !yesterdayLog.checkInAt || yesterdayLog.checkOutAt) {
+    return null;
   }
 
-  if (existing.checkInAt && !existing.checkOutAt) {
+  const elapsedMs = now.getTime() - yesterdayLog.checkInAt.getTime();
+  if (elapsedMs >= 0 && elapsedMs <= CROSS_MIDNIGHT_OPEN_SHIFT_MAX_MS) {
+    return yesterdayLog;
+  }
+
+  return null;
+}
+
+/**
+ * Inspects today's Asia/Karachi attendance row (plus yesterday's open cross-midnight
+ * shift if any) and returns the next eligible self-service attendance action.
+ */
+export async function getEmployeeTodayAttendanceAction(
+  employeeId: string,
+  now: Date = new Date()
+): Promise<TodayAttendanceActionState> {
+  const today = getKarachiTodayIso(now);
+
+  const [existingToday] = await db
+    .select()
+    .from(attendanceLogs)
+    .where(
+      and(
+        eq(attendanceLogs.employeeId, employeeId),
+        eq(attendanceLogs.attendanceDate, today)
+      )
+    )
+    .limit(1);
+
+  if (existingToday) {
+    if (
+      existingToday.status === 'paid_leave' ||
+      existingToday.status === 'unpaid_leave'
+    ) {
+      return 'on_leave';
+    }
+
+    if (existingToday.checkInAt && !existingToday.checkOutAt) {
+      return 'check_out';
+    }
+
+    return 'already_completed';
+  }
+
+  const openYesterday = await findOpenAttendanceLog(employeeId, now);
+  if (openYesterday) {
     return 'check_out';
   }
 
-  return 'already_completed';
+  return 'check_in';
 }
 
 export async function performCheckIn(params: {
@@ -79,6 +142,7 @@ export async function performCheckIn(params: {
   customTime24?: string;
   graceMinutes?: number;
   notes?: string | null;
+  now?: Date;
 }): Promise<AttendanceMutationResult> {
   if (!isValidUuid(params.employeeId)) {
     return {
@@ -113,19 +177,21 @@ export async function performCheckIn(params: {
     };
   }
 
+  const now = params.now ?? new Date();
+
   const attendanceDate =
     params.actorRole === 'admin' &&
     typeof params.attendanceDate === 'string' &&
     isValidIsoDate(params.attendanceDate.trim())
       ? params.attendanceDate.trim()
-      : getKarachiTodayIso();
+      : getKarachiTodayIso(now);
 
-  const checkInHHMM =
+  const checkInAt =
     params.actorRole === 'admin' &&
     typeof params.customTime24 === 'string' &&
     isValidHHMM(params.customTime24.trim())
-      ? params.customTime24.trim()
-      : getKarachiTime24();
+      ? toKarachiTimestamp(attendanceDate, params.customTime24.trim())
+      : now;
 
   const graceMinutes =
     typeof params.graceMinutes === 'number' &&
@@ -178,13 +244,19 @@ export async function performCheckIn(params: {
     }
   }
 
-  const diffMins =
-    timeToMinutes(checkInHHMM) - timeToMinutes(employee.shiftStart);
+  const { shiftStartAt } = resolveShiftWindow(
+    attendanceDate,
+    employee.shiftStart,
+    employee.shiftEnd
+  );
+
+  const diffMins = Math.max(
+    0,
+    Math.floor((checkInAt.getTime() - shiftStartAt.getTime()) / 60000)
+  );
   const isLate = diffMins > graceMinutes;
-  const lateMinutes = isLate ? Math.max(0, diffMins) : 0;
+  const lateMinutes = isLate ? diffMins : 0;
   const dbStatus = isLate ? 'late' : 'on_time';
-  const checkInAt = toKarachiTimestamp(attendanceDate, checkInHHMM);
-  const now = new Date();
 
   if (existing) {
     const [updated] = await db
@@ -196,9 +268,12 @@ export async function performCheckIn(params: {
         checkOutAt: null,
         status: dbStatus,
         lateMinutes,
+        lateOffsetMinutes: 0,
+        overtimeMinutes: 0,
         markedBy: 'admin',
         markedByUserId: params.actorId,
         leaveRequestId: null,
+        leaveType: null,
         updatedAt: now,
       })
       .where(eq(attendanceLogs.id, existing.id))
@@ -223,6 +298,8 @@ export async function performCheckIn(params: {
         checkOutAt: null,
         status: dbStatus,
         lateMinutes,
+        lateOffsetMinutes: 0,
+        overtimeMinutes: 0,
         markedBy: params.actorRole === 'admin' ? 'admin' : 'self',
         markedByUserId: params.actorId,
         leaveRequestId: null,
@@ -258,6 +335,7 @@ export async function performCheckOut(params: {
   attendanceDate?: string;
   customTime24?: string;
   notes?: string | null;
+  now?: Date;
 }): Promise<AttendanceMutationResult> {
   if (!isValidUuid(params.employeeId)) {
     return {
@@ -268,51 +346,95 @@ export async function performCheckOut(params: {
     };
   }
 
-  const attendanceDate =
-    params.actorRole === 'admin' &&
-    typeof params.attendanceDate === 'string' &&
-    isValidIsoDate(params.attendanceDate.trim())
-      ? params.attendanceDate.trim()
-      : getKarachiTodayIso();
+  const now = params.now ?? new Date();
+  let existing: AttendanceLogRecord | null = null;
+  let checkOutAt: Date = now;
 
-  const checkOutHHMM =
+  if (
     params.actorRole === 'admin' &&
-    typeof params.customTime24 === 'string' &&
-    isValidHHMM(params.customTime24.trim())
-      ? params.customTime24.trim()
-      : getKarachiTime24();
+    (params.attendanceDate || params.customTime24)
+  ) {
+    const targetDate =
+      typeof params.attendanceDate === 'string' &&
+      isValidIsoDate(params.attendanceDate.trim())
+        ? params.attendanceDate.trim()
+        : getKarachiTodayIso(now);
 
-  const [existing]: AttendanceLogRecord[] = await db
-    .select()
-    .from(attendanceLogs)
-    .where(
-      and(
-        eq(attendanceLogs.employeeId, params.employeeId),
-        eq(attendanceLogs.attendanceDate, attendanceDate)
+    const [row] = await db
+      .select()
+      .from(attendanceLogs)
+      .where(
+        and(
+          eq(attendanceLogs.employeeId, params.employeeId),
+          eq(attendanceLogs.attendanceDate, targetDate)
+        )
       )
-    )
-    .limit(1);
+      .limit(1);
 
-  if (!existing || !existing.checkInAt) {
-    return {
-      ok: false,
-      status: 400,
-      code: 'NOT_CHECKED_IN',
-      error: 'Cannot check out before checking in for today.',
-    };
+    existing = row ?? null;
+    if (!existing || !existing.checkInAt) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'NOT_CHECKED_IN',
+        error: 'Cannot check out before checking in for this date.',
+      };
+    }
+    if (existing.checkOutAt) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'ALREADY_CHECKED_OUT',
+        error:
+          'You have already checked out for this working day. Duplicate check-outs are not permitted.',
+      };
+    }
+
+    checkOutAt =
+      typeof params.customTime24 === 'string' &&
+      isValidHHMM(params.customTime24.trim())
+        ? resolveCheckoutTimestamp(
+            targetDate,
+            existing.checkInAt,
+            params.customTime24.trim()
+          )
+        : now;
+  } else {
+    const today = getKarachiTodayIso(now);
+    const [todayRow] = await db
+      .select()
+      .from(attendanceLogs)
+      .where(
+        and(
+          eq(attendanceLogs.employeeId, params.employeeId),
+          eq(attendanceLogs.attendanceDate, today)
+        )
+      )
+      .limit(1);
+
+    if (todayRow?.checkOutAt) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'ALREADY_CHECKED_OUT',
+        error:
+          'You have already checked out for this working day. Duplicate check-outs are not permitted.',
+      };
+    }
+
+    existing = await findOpenAttendanceLog(params.employeeId, now);
+    if (!existing || !existing.checkInAt) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'NOT_CHECKED_IN',
+        error: 'Cannot check out before checking in for today.',
+      };
+    }
+
+    checkOutAt = now;
   }
 
-  if (existing.checkOutAt) {
-    return {
-      ok: false,
-      status: 409,
-      code: 'ALREADY_CHECKED_OUT',
-      error:
-        'You have already checked out for this working day. Duplicate check-outs are not permitted.',
-    };
-  }
-
-  let checkOutAt = toKarachiTimestamp(attendanceDate, checkOutHHMM);
   if (checkOutAt < existing.checkInAt) {
     if (params.actorRole === 'employee') {
       checkOutAt = existing.checkInAt;
@@ -326,8 +448,29 @@ export async function performCheckOut(params: {
     }
   }
 
+  const { shiftEndAt } = resolveShiftWindow(
+    existing.attendanceDate,
+    existing.scheduledStart,
+    existing.scheduledEnd
+  );
+
+  const { lateOffsetMinutes, effectiveLateMinutes, overtimeMinutes } =
+    computeLateOffsetAndOvertime({
+      lateMinutes: existing.lateMinutes ?? 0,
+      checkOutAt,
+      shiftEndAt,
+    });
+
+  // Mark lateness as compensated ('on_time') if extra post-shift work covers 100% of lateMinutes
+  const nextStatus =
+    existing.status === 'late' &&
+    (existing.lateMinutes ?? 0) > 0 &&
+    effectiveLateMinutes === 0
+      ? 'on_time'
+      : existing.status;
+
   const nextNotes =
-    params.notes !== undefined
+    params.notes !== undefined && params.notes !== null
       ? existing.notes
         ? `${existing.notes}; ${params.notes}`
         : params.notes
@@ -337,8 +480,11 @@ export async function performCheckOut(params: {
     .update(attendanceLogs)
     .set({
       checkOutAt,
+      status: nextStatus,
+      lateOffsetMinutes,
+      overtimeMinutes,
       notes: nextNotes,
-      updatedAt: new Date(),
+      updatedAt: now,
     })
     .where(eq(attendanceLogs.id, existing.id))
     .returning();

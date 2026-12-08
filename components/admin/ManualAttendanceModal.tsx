@@ -1,18 +1,29 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { CheckCircle2, UserCheck, UserX, X } from 'lucide-react';
+import { CalendarOff, CheckCircle2, UserCheck, UserX, X } from 'lucide-react';
 import { ManualAttendanceInput, useApp } from '@/context/AppContext';
+import { LeaveType } from '@/types';
 import {
   formatLocalDate,
   formatShiftRange,
   timeToMinutes,
 } from '@/lib/timeUtils';
 
+type ModalStatusMode = 'On Time' | 'Absent' | 'Leave';
+type LeavePayMode = 'paid' | 'unpaid';
+
+const LEAVE_TYPE_OPTIONS: LeaveType[] = [
+  'Annual Leave',
+  'Sick Leave',
+  'Personal Leave',
+  'Emergency Leave',
+];
+
 interface ManualAttendanceModalProps {
   initialEmployeeId?: string;
   initialDate?: string;
-  initialStatus?: 'On Time' | 'Absent';
+  initialStatus?: 'On Time' | 'Absent' | 'Paid Leave' | 'Unpaid Leave';
   onClose: () => void;
   onSaved?: (message: string) => void;
 }
@@ -47,11 +58,41 @@ export default function ManualAttendanceModal({
   const initialRecord = findExisting(defaultEmployeeId, defaultDate);
   const initialEmp = employees.find((e) => e.id === defaultEmployeeId);
 
+  const resolvedInitialMode = (): ModalStatusMode => {
+    if (initialStatus === 'Paid Leave' || initialStatus === 'Unpaid Leave') {
+      return 'Leave';
+    }
+    if (initialStatus === 'Absent') return 'Absent';
+    if (initialStatus === 'On Time') return 'On Time';
+    if (
+      initialRecord?.status === 'Paid Leave' ||
+      initialRecord?.status === 'Unpaid Leave'
+    ) {
+      return 'Leave';
+    }
+    if (initialRecord?.status === 'Absent') return 'Absent';
+    return 'On Time';
+  };
+
+  const resolvedInitialPayType = (): LeavePayMode => {
+    if (
+      initialStatus === 'Unpaid Leave' ||
+      initialRecord?.status === 'Unpaid Leave'
+    ) {
+      return 'unpaid';
+    }
+    return 'paid';
+  };
+
   const [employeeId, setEmployeeId] = useState(defaultEmployeeId);
   const [date, setDate] = useState(defaultDate);
-  const [status, setStatus] = useState<'On Time' | 'Absent'>(
-    initialStatus ??
-      (initialRecord?.status === 'Absent' ? 'Absent' : 'On Time')
+  const [statusMode, setStatusMode] =
+    useState<ModalStatusMode>(resolvedInitialMode);
+  const [leaveType, setLeaveType] = useState<LeaveType>(
+    initialRecord?.leaveType ?? 'Annual Leave'
+  );
+  const [leavePayType, setLeavePayType] = useState<LeavePayMode>(
+    resolvedInitialPayType
   );
   const [checkInTime, setCheckInTime] = useState(
     initialRecord?.checkInTime ?? initialEmp?.schedule.startTime ?? '09:00'
@@ -75,10 +116,14 @@ export default function ManualAttendanceModal({
     const rec = findExisting(nextEmpId, nextDate);
     setCheckInTime(rec?.checkInTime ?? emp?.schedule.startTime ?? '09:00');
     setCheckOutTime(rec?.checkOutTime ?? emp?.schedule.endTime ?? '17:00');
-    if (rec?.status === 'Absent') {
-      setStatus('Absent');
+    if (rec?.status === 'Paid Leave' || rec?.status === 'Unpaid Leave') {
+      setStatusMode('Leave');
+      setLeavePayType(rec.status === 'Unpaid Leave' ? 'unpaid' : 'paid');
+      setLeaveType(rec.leaveType ?? 'Annual Leave');
+    } else if (rec?.status === 'Absent') {
+      setStatusMode('Absent');
     } else if (rec?.status === 'On Time') {
-      setStatus('On Time');
+      setStatusMode('On Time');
     }
     setNotes(rec?.notes ?? '');
     setError('');
@@ -108,35 +153,50 @@ export default function ManualAttendanceModal({
       return;
     }
 
-    if (status === 'On Time') {
+    if (statusMode === 'On Time') {
       if (!checkInTime || !checkOutTime) {
         setError('Please provide both check-in and check-out times.');
         return;
       }
-      if (timeToMinutes(checkOutTime) <= timeToMinutes(checkInTime)) {
-        setError('Check-out time must be later than check-in time.');
+      if (timeToMinutes(checkOutTime) === timeToMinutes(checkInTime)) {
+        setError('Check-out time must differ from check-in time.');
         return;
       }
     }
 
+    if (statusMode === 'Leave' && !LEAVE_TYPE_OPTIONS.includes(leaveType)) {
+      setError('Please select a valid leave type.');
+      return;
+    }
+
     const payload: ManualAttendanceInput =
-      status === 'Absent'
+      statusMode === 'Leave'
         ? {
             employeeId,
             date,
-            status: 'Absent',
+            status: leavePayType === 'unpaid' ? 'Unpaid Leave' : 'Paid Leave',
+            leaveType,
             checkInTime: null,
             checkOutTime: null,
             notes,
           }
-        : {
-            employeeId,
-            date,
-            status: 'On Time',
-            checkInTime,
-            checkOutTime,
-            notes,
-          };
+        : statusMode === 'Absent'
+          ? {
+              employeeId,
+              date,
+              status: 'Absent',
+              checkInTime: null,
+              checkOutTime: null,
+              notes,
+            }
+          : {
+              employeeId,
+              date,
+              status: 'On Time',
+              checkInTime,
+              checkOutTime,
+              notes,
+            };
 
     setIsSaving(true);
     try {
@@ -145,7 +205,12 @@ export default function ManualAttendanceModal({
         setError(res.error ?? 'Failed to save attendance record.');
         return;
       }
-      const label = status === 'On Time' ? 'Present (On Time)' : 'Absent';
+      const label =
+        statusMode === 'Leave'
+          ? `${leaveType} (${leavePayType === 'unpaid' ? 'Unpaid Leave' : 'Paid Leave'})`
+          : statusMode === 'On Time'
+            ? 'Present (On Time)'
+            : 'Absent';
       onSaved?.(
         `${selectedEmployee?.name ?? 'Employee'} marked ${label} for ${date}.`
       );
@@ -172,7 +237,8 @@ export default function ManualAttendanceModal({
               Mark Manual Attendance
             </h2>
             <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">
-              Set an employee as Present (On Time) or Absent for any date.
+              Set an employee as Present (On Time), Absent, or on Leave for any
+              date.
             </p>
           </div>
           <button
@@ -249,22 +315,25 @@ export default function ManualAttendanceModal({
                 Current:{' '}
                 <strong className="text-[#000000] dark:text-white">
                   {existingForSelection?.status ?? 'No log yet'}
+                  {existingForSelection?.leaveType
+                    ? ` (${existingForSelection.leaveType})`
+                    : ''}
                 </strong>
               </span>
             </div>
           )}
 
-          {/* Status Choice */}
+          {/* 3-Option Status Choice */}
           <div className="space-y-2">
             <p className="text-xs font-semibold text-neutral-700 dark:text-neutral-300">
               Attendance Status
             </p>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <button
                 type="button"
-                onClick={() => setStatus('On Time')}
-                className={`p-3.5 rounded-lg border text-left transition-colors flex items-start gap-2.5 ${
-                  status === 'On Time'
+                onClick={() => setStatusMode('On Time')}
+                className={`p-3 rounded-lg border text-left transition-colors flex items-start gap-2.5 ${
+                  statusMode === 'On Time'
                     ? 'border-[#0023BC] dark:border-[#B8F00F] bg-[#B8F00F]/15 dark:bg-[#B8F00F]/10'
                     : 'border-neutral-200 dark:border-[#2A2A2A] hover:bg-neutral-50 dark:hover:bg-[#141414]'
                 }`}
@@ -282,9 +351,9 @@ export default function ManualAttendanceModal({
 
               <button
                 type="button"
-                onClick={() => setStatus('Absent')}
-                className={`p-3.5 rounded-lg border text-left transition-colors flex items-start gap-2.5 ${
-                  status === 'Absent'
+                onClick={() => setStatusMode('Absent')}
+                className={`p-3 rounded-lg border text-left transition-colors flex items-start gap-2.5 ${
+                  statusMode === 'Absent'
                     ? 'border-rose-600 bg-rose-50/70 dark:bg-rose-950/40'
                     : 'border-neutral-200 dark:border-[#2A2A2A] hover:bg-neutral-50 dark:hover:bg-[#141414]'
                 }`}
@@ -299,11 +368,31 @@ export default function ManualAttendanceModal({
                   </p>
                 </div>
               </button>
+
+              <button
+                type="button"
+                onClick={() => setStatusMode('Leave')}
+                className={`p-3 rounded-lg border text-left transition-colors flex items-start gap-2.5 ${
+                  statusMode === 'Leave'
+                    ? 'border-[#0023BC] dark:border-[#B8F00F] bg-[#0023BC]/10 dark:bg-[#B8F00F]/10'
+                    : 'border-neutral-200 dark:border-[#2A2A2A] hover:bg-neutral-50 dark:hover:bg-[#141414]'
+                }`}
+              >
+                <CalendarOff className="w-4 h-4 text-[#0023BC] dark:text-[#B8F00F] mt-0.5 shrink-0" />
+                <div>
+                  <p className="text-sm font-bold text-[#000000] dark:text-white">
+                    Leave
+                  </p>
+                  <p className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-0.5">
+                    Marks leave · clears timestamps
+                  </p>
+                </div>
+              </button>
             </div>
           </div>
 
-          {/* Timestamps when Present */}
-          {status === 'On Time' ? (
+          {/* Timestamps when Present OR Leave Type + Pay Type when Leave */}
+          {statusMode === 'On Time' ? (
             <div className="grid grid-cols-2 gap-4 pt-1">
               <div>
                 <label
@@ -336,6 +425,70 @@ export default function ManualAttendanceModal({
                 />
               </div>
             </div>
+          ) : statusMode === 'Leave' ? (
+            <div className="space-y-3 pt-1">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label
+                    htmlFor="manual-att-leave-type"
+                    className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1"
+                  >
+                    Leave Type
+                  </label>
+                  <select
+                    id="manual-att-leave-type"
+                    value={leaveType}
+                    onChange={(e) => setLeaveType(e.target.value as LeaveType)}
+                    className="w-full px-3 py-2 text-sm bg-white dark:bg-[#000000] text-[#000000] dark:text-white border border-neutral-300 dark:border-[#2A2A2A] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0023BC]"
+                  >
+                    {LEAVE_TYPE_OPTIONS.map((option) => (
+                      <option key={option} value={option}>
+                        {option}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <p className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
+                    Leave Pay Type
+                  </p>
+                  <div
+                    role="group"
+                    aria-label="Leave pay type"
+                    className="grid grid-cols-2 gap-1.5 p-1 bg-neutral-100 dark:bg-[#141414] border border-neutral-200 dark:border-[#2A2A2A] rounded-lg"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setLeavePayType('paid')}
+                      className={`px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors ${
+                        leavePayType === 'paid'
+                          ? 'bg-[#0023BC] text-white'
+                          : 'text-neutral-600 dark:text-neutral-400 hover:text-[#000000] dark:hover:text-white'
+                      }`}
+                    >
+                      Paid Leave
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setLeavePayType('unpaid')}
+                      className={`px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors ${
+                        leavePayType === 'unpaid'
+                          ? 'bg-rose-600 text-white'
+                          : 'text-neutral-600 dark:text-neutral-400 hover:text-[#000000] dark:hover:text-white'
+                      }`}
+                    >
+                      Unpaid Leave
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                Marking as Leave clears check-in/check-out times (—) and updates
+                payroll leave accounting for this date.
+              </p>
+            </div>
           ) : (
             <p className="text-xs text-neutral-500 dark:text-neutral-400">
               Marking as Absent clears check-in and check-out times (—) and sets
@@ -356,9 +509,11 @@ export default function ManualAttendanceModal({
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
               placeholder={
-                status === 'On Time'
+                statusMode === 'On Time'
                   ? 'e.g. Verified on-site attendance'
-                  : 'e.g. Unplanned absence'
+                  : statusMode === 'Leave'
+                    ? 'e.g. Approved verbally by HR'
+                    : 'e.g. Unplanned absence'
               }
               className="w-full px-3 py-2 text-sm bg-white dark:bg-[#000000] text-[#000000] dark:text-white border border-neutral-300 dark:border-[#2A2A2A] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0023BC]"
             />

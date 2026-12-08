@@ -29,6 +29,12 @@ export interface WorkSchedule {
   endTime: string;
 }
 
+export interface DesignationItem {
+  id: string;
+  name: string;
+  createdAt: string;
+}
+
 export interface Employee {
   id: string;
   employeeCode: string;
@@ -61,7 +67,12 @@ export interface AttendanceRecord {
   /** Actual check-out time (HH:mm) or null if not yet checked out / leave / absent */
   checkOutTime: string | null;
   status: AttendanceStatus;
+  leaveType?: LeaveType | null;
   lateMinutes: number;
+  lateOffsetMinutes?: number;
+  effectiveLateMinutes?: number;
+  overtimeMinutes?: number;
+  isNextDayCheckout?: boolean;
   hoursWorked: number;
   notes?: string;
 }

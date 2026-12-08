@@ -1,0 +1,1 @@
+ALTER TABLE "attendance_logs" ADD COLUMN "leave_type" "leave_type";

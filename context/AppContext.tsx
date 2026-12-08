@@ -12,6 +12,7 @@ import {
   AttendanceRecord,
   AttendanceStatus,
   CurrentUser,
+  DesignationItem,
   Employee,
   LeaveRequest,
   LeaveStatus,
@@ -39,7 +40,7 @@ export interface NewEmployeeInput {
   name: string;
   email: string;
   password?: string;
-  department: string;
+  department?: string;
   designation: string;
   monthlyBaseSalary: number;
   schedule: WorkSchedule;
@@ -61,7 +62,8 @@ export interface NewLeaveRequestInput {
 export interface ManualAttendanceInput {
   employeeId: string;
   date: string;
-  status: 'On Time' | 'Late' | 'Absent';
+  status: 'On Time' | 'Late' | 'Absent' | 'Paid Leave' | 'Unpaid Leave';
+  leaveType?: LeaveType;
   checkInTime?: string | null;
   checkOutTime?: string | null;
   notes?: string;
@@ -69,6 +71,7 @@ export interface ManualAttendanceInput {
 
 export interface EditAttendancePatch {
   status?: AttendanceStatus;
+  leaveType?: LeaveType | null;
   checkInTime?: string | null;
   checkOutTime?: string | null;
   notes?: string | null;
@@ -92,6 +95,10 @@ export interface AvatarUploadResult extends AuthActionResult {
   avatarPublicId?: string;
 }
 
+export interface DesignationActionResult extends AuthActionResult {
+  designation?: DesignationItem;
+}
+
 interface SlipStatusMap {
   [slipId: string]: { status: PayrollSlipStatus; paidAt?: string };
 }
@@ -102,6 +109,7 @@ interface AppContextValue {
   apiError: string | null;
   activeStaffCount: number;
   employees: Employee[];
+  designations: DesignationItem[];
   attendanceRecords: AttendanceRecord[];
   leaveRequests: LeaveRequest[];
   currentUser: CurrentUser | null;
@@ -112,6 +120,9 @@ interface AppContextValue {
   adminCredentialUpdatedAt?: string;
   refreshAll: () => Promise<void>;
   refreshAttendance: () => Promise<void>;
+  refreshDesignations: () => Promise<void>;
+  addDesignation: (name: string) => Promise<DesignationActionResult>;
+  deleteDesignation: (id: string) => Promise<AuthActionResult>;
   loginAsAdmin: (email: string, password: string) => Promise<AuthActionResult>;
   loginAsEmployee: (
     email: string,
@@ -213,6 +224,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     string | undefined
   >(undefined);
   const [employees, setEmployees] = useState<Employee[]>([]);
+  const [designations, setDesignations] = useState<DesignationItem[]>([]);
   const [attendanceRecords, setAttendanceRecords] = useState<
     AttendanceRecord[]
   >([]);
@@ -232,6 +244,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const clearDomainData = useCallback(() => {
     setEmployees([]);
+    setDesignations([]);
     setAttendanceRecords([]);
     setLeaveRequests([]);
     setSlipStatuses({});
@@ -257,6 +270,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             cache: 'no-store',
             credentials: 'include',
           }),
+          fetch('/api/designations', {
+            cache: 'no-store',
+            credentials: 'include',
+          }),
         ];
 
         if (user.role === 'admin') {
@@ -269,23 +286,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
 
         const responses = await Promise.all(requests);
-        const [empRes, attRes, leaveRes, payRes] = responses;
+        const [empRes, attRes, leaveRes, desigRes, payRes] = responses;
 
         if (
           empRes.status === 401 ||
           attRes.status === 401 ||
-          leaveRes.status === 401
+          leaveRes.status === 401 ||
+          desigRes.status === 401
         ) {
           setCurrentUser(null);
           clearDomainData();
           return;
         }
 
-        const [empData, attData, leaveData] = await Promise.all([
+        const [empData, attData, leaveData, desigData] = await Promise.all([
           parseJsonSafe<{ employees?: Employee[]; error?: string }>(empRes),
           parseJsonSafe<{ records?: AttendanceRecord[]; error?: string }>(attRes),
           parseJsonSafe<{ leaveRequests?: LeaveRequest[]; error?: string }>(
             leaveRes
+          ),
+          parseJsonSafe<{ designations?: DesignationItem[]; error?: string }>(
+            desigRes
           ),
         ]);
 
@@ -299,10 +320,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           leaveRes.ok && Array.isArray(leaveData?.leaveRequests)
             ? leaveData.leaveRequests
             : [];
+        const loadedDesignations =
+          desigRes.ok && Array.isArray(desigData?.designations)
+            ? desigData.designations
+            : [];
 
         setEmployees(loadedEmployees);
         setAttendanceRecords(loadedAttendance);
         setLeaveRequests(loadedLeaves);
+        setDesignations(loadedDesignations);
 
         if (user.role === 'admin') {
           setActiveStaffCount(
@@ -480,6 +506,107 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       console.error('[AppContext] Failed to refresh attendance:', err);
     }
   }, [currentUser, clearDomainData]);
+
+  const refreshDesignations = useCallback(async () => {
+    if (!currentUser) return;
+    try {
+      const res = await fetch('/api/designations', {
+        cache: 'no-store',
+        credentials: 'include',
+      });
+      if (res.status === 401) {
+        setCurrentUser(null);
+        clearDomainData();
+        return;
+      }
+      if (!res.ok) return;
+      const data = await parseJsonSafe<{ designations?: DesignationItem[] }>(res);
+      if (Array.isArray(data?.designations)) {
+        setDesignations(data.designations);
+      }
+    } catch (err) {
+      console.error('[AppContext] Failed to refresh designations:', err);
+    }
+  }, [currentUser, clearDomainData]);
+
+  const addDesignation = useCallback(
+    async (name: string): Promise<DesignationActionResult> => {
+      if (currentUser?.role !== 'admin') {
+        return { ok: false, error: 'Unauthorized action.' };
+      }
+      const trimmed = name.trim();
+      if (!trimmed) {
+        return { ok: false, error: 'Designation name is required.' };
+      }
+      try {
+        const res = await fetch('/api/designations', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          cache: 'no-store',
+          body: JSON.stringify({ name: trimmed }),
+        });
+        const data = await parseJsonSafe<{
+          designation?: DesignationItem;
+          error?: string;
+        }>(res);
+        if (!res.ok || !data?.designation) {
+          return {
+            ok: false,
+            error: data?.error || 'Failed to add designation.',
+          };
+        }
+        setDesignations((prev) =>
+          [...prev, data.designation!].sort((a, b) =>
+            a.name.localeCompare(b.name)
+          )
+        );
+        return { ok: true, designation: data.designation };
+      } catch (err) {
+        return {
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Network error while adding designation.',
+        };
+      }
+    },
+    [currentUser]
+  );
+
+  const deleteDesignation = useCallback(
+    async (id: string): Promise<AuthActionResult> => {
+      if (currentUser?.role !== 'admin') {
+        return { ok: false, error: 'Unauthorized action.' };
+      }
+      try {
+        const res = await fetch(`/api/designations/${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+          credentials: 'include',
+          cache: 'no-store',
+        });
+        const data = await parseJsonSafe<{ ok?: boolean; error?: string }>(res);
+        if (!res.ok) {
+          return {
+            ok: false,
+            error: data?.error || 'Failed to delete designation.',
+          };
+        }
+        setDesignations((prev) => prev.filter((d) => d.id !== id));
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Network error while deleting designation.',
+        };
+      }
+    },
+    [currentUser]
+  );
 
   // -------------------------------------------------------------------------
   // Authentication Actions
@@ -1533,6 +1660,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       apiError,
       activeStaffCount,
       employees: scopedEmployees,
+      designations,
       attendanceRecords: scopedAttendance,
       leaveRequests: scopedLeaves,
       currentUser,
@@ -1545,6 +1673,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         : undefined,
       refreshAll,
       refreshAttendance,
+      refreshDesignations,
+      addDesignation,
+      deleteDesignation,
       loginAsAdmin,
       loginAsEmployee,
       updateAdminPassword,
@@ -1580,6 +1711,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       apiError,
       activeStaffCount,
       scopedEmployees,
+      designations,
       scopedAttendance,
       scopedLeaves,
       currentUser,
@@ -1590,6 +1722,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       adminCredentialUpdatedAt,
       refreshAll,
       refreshAttendance,
+      refreshDesignations,
+      addDesignation,
+      deleteDesignation,
       loginAsAdmin,
       loginAsEmployee,
       updateAdminPassword,

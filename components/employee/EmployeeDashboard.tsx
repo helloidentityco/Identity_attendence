@@ -14,6 +14,7 @@ import {
   formatHoursDuration,
   formatLateDuration,
   formatMonthLabel,
+  formatOvertimeDuration,
   formatShiftRange,
   formatTime12,
 } from '@/lib/timeUtils';
@@ -35,6 +36,13 @@ function getKarachiDateStr(now: Date): string {
   return `${y}-${m}-${d}`;
 }
 
+function getPreviousIsoDate(isoDate: string): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  if (!y || !m || !d) return isoDate;
+  const dt = new Date(Date.UTC(y, m - 1, d - 1));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+}
+
 export default function EmployeeDashboard({
   onNavigate,
 }: {
@@ -50,6 +58,7 @@ export default function EmployeeDashboard({
   }, []);
 
   const todayStr = getKarachiDateStr(now);
+  const yesterdayStr = getPreviousIsoDate(todayStr);
   const currentMonthStr = todayStr.slice(0, 7);
 
   const employeeRecords = useMemo(() => {
@@ -64,16 +73,32 @@ export default function EmployeeDashboard({
     [employeeRecords, todayStr]
   );
 
+  // Cross-midnight support: if no log exists for today yet, resume yesterday's open shift
+  const activeShiftRecord = useMemo(() => {
+    if (todayRecord) return todayRecord;
+    const yesterdayLog = employeeRecords.find((r) => r.date === yesterdayStr);
+    if (
+      yesterdayLog &&
+      yesterdayLog.checkInTime &&
+      !yesterdayLog.checkOutTime
+    ) {
+      return yesterdayLog;
+    }
+    return undefined;
+  }, [todayRecord, employeeRecords, yesterdayStr]);
+
   const monthStats = useMemo(() => {
     const thisMonth = employeeRecords.filter((r) =>
       r.date.startsWith(currentMonthStr)
     );
     const onTimeCount = thisMonth.filter((r) => r.status === 'On Time').length;
     const lateCount = thisMonth.filter((r) => r.status === 'Late').length;
-    const totalLateMins = thisMonth.reduce(
-      (sum, r) => sum + (r.lateMinutes || 0),
-      0
-    );
+    const totalLateMins = thisMonth.reduce((sum, r) => {
+      const effectiveLate =
+        r.effectiveLateMinutes ??
+        Math.max(0, (r.lateMinutes || 0) - (r.lateOffsetMinutes || 0));
+      return sum + effectiveLate;
+    }, 0);
     const leaveDays = thisMonth.filter(
       (r) => r.status === 'Paid Leave' || r.status === 'Unpaid Leave'
     ).length;
@@ -97,10 +122,10 @@ export default function EmployeeDashboard({
   if (!activeEmployee) return null;
 
   const isOnLeaveToday =
-    todayRecord?.status === 'Paid Leave' ||
-    todayRecord?.status === 'Unpaid Leave';
-  const hasCheckedIn = Boolean(todayRecord?.checkInTime);
-  const hasCheckedOut = Boolean(todayRecord?.checkOutTime);
+    activeShiftRecord?.status === 'Paid Leave' ||
+    activeShiftRecord?.status === 'Unpaid Leave';
+  const hasCheckedIn = Boolean(activeShiftRecord?.checkInTime);
+  const hasCheckedOut = Boolean(activeShiftRecord?.checkOutTime);
 
   const liveClockStr = now.toLocaleTimeString('en-US', {
     timeZone: KARACHI_TZ,
@@ -115,8 +140,7 @@ export default function EmployeeDashboard({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400">
-            {activeEmployee.employeeCode} · {activeEmployee.department} ·{' '}
-            {activeEmployee.designation}
+            {activeEmployee.employeeCode} · {activeEmployee.designation}
           </p>
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#000000] dark:text-white mt-1">
             Welcome back, {activeEmployee.name.split(' ')[0]}
@@ -156,8 +180,8 @@ export default function EmployeeDashboard({
                   Today&apos;s Status
                 </p>
                 <div className="mt-1.5">
-                  {todayRecord ? (
-                    <AttendanceStatusLabel status={todayRecord.status} />
+                  {activeShiftRecord ? (
+                    <AttendanceStatusLabel status={activeShiftRecord.status} />
                   ) : (
                     <span className="inline-flex items-center gap-1.5 text-xs font-medium text-neutral-500 dark:text-neutral-400">
                       <Clock className="w-3.5 h-3.5" />
@@ -172,7 +196,9 @@ export default function EmployeeDashboard({
                   Check-In
                 </p>
                 <p className="font-mono text-sm font-semibold text-[#000000] dark:text-white tabular-nums mt-1">
-                  {todayRecord ? formatTime12(todayRecord.checkInTime) : '—'}
+                  {activeShiftRecord
+                    ? formatTime12(activeShiftRecord.checkInTime)
+                    : '—'}
                 </p>
               </div>
 
@@ -181,7 +207,9 @@ export default function EmployeeDashboard({
                   Check-Out
                 </p>
                 <p className="font-mono text-sm font-semibold text-[#000000] dark:text-white tabular-nums mt-1">
-                  {todayRecord ? formatTime12(todayRecord.checkOutTime) : '—'}
+                  {activeShiftRecord
+                    ? `${formatTime12(activeShiftRecord.checkOutTime)}${activeShiftRecord.isNextDayCheckout ? ' (+1d)' : ''}`
+                    : '—'}
                 </p>
               </div>
 
@@ -190,17 +218,29 @@ export default function EmployeeDashboard({
                   Arrival Variance
                 </p>
                 <p className="font-mono text-sm font-medium tabular-nums mt-1">
-                  {todayRecord?.lateMinutes ? (
+                  {(activeShiftRecord?.effectiveLateMinutes ??
+                    activeShiftRecord?.lateMinutes ??
+                    0) > 0 ? (
                     <span className="text-amber-700 dark:text-amber-400">
-                      {formatLateDuration(todayRecord.lateMinutes)}
+                      {formatLateDuration(
+                        activeShiftRecord?.effectiveLateMinutes ??
+                          activeShiftRecord?.lateMinutes ??
+                          0
+                      )}
                     </span>
-                  ) : todayRecord?.status === 'On Time' ? (
+                  ) : (activeShiftRecord?.lateMinutes ?? 0) > 0 &&
+                    (activeShiftRecord?.lateOffsetMinutes ?? 0) >=
+                      (activeShiftRecord?.lateMinutes ?? 0) ? (
+                    <span className="text-emerald-700 dark:text-[#B8F00F] font-semibold">
+                      {activeShiftRecord?.lateMinutes}m late covered
+                    </span>
+                  ) : activeShiftRecord?.status === 'On Time' ? (
                     <span className="text-emerald-700 dark:text-[#B8F00F] font-semibold">
                       On schedule
                     </span>
-                  ) : todayRecord?.hoursWorked ? (
+                  ) : activeShiftRecord?.hoursWorked ? (
                     <span className="text-neutral-700 dark:text-neutral-300">
-                      {formatHoursDuration(todayRecord.hoursWorked)}
+                      {formatHoursDuration(activeShiftRecord.hoursWorked)}
                     </span>
                   ) : (
                     <span className="text-neutral-400 dark:text-neutral-600">
@@ -211,20 +251,33 @@ export default function EmployeeDashboard({
               </div>
             </div>
 
-            {todayRecord && todayRecord.hoursWorked > 0 && (
-              <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                Total duration logged today:{' '}
-                <span className="font-mono font-semibold text-[#000000] dark:text-neutral-200 tabular-nums">
-                  {formatHoursDuration(todayRecord.hoursWorked)}
-                </span>
-              </p>
-            )}
+            {activeShiftRecord &&
+              (activeShiftRecord.hoursWorked > 0 ||
+                (activeShiftRecord.overtimeMinutes ?? 0) > 0) && (
+                <div className="flex flex-wrap items-center gap-3 text-xs text-neutral-500 dark:text-neutral-400">
+                  {activeShiftRecord.hoursWorked > 0 && (
+                    <span>
+                      Total duration logged:{' '}
+                      <span className="font-mono font-semibold text-[#000000] dark:text-neutral-200 tabular-nums">
+                        {formatHoursDuration(activeShiftRecord.hoursWorked)}
+                      </span>
+                    </span>
+                  )}
+                  {(activeShiftRecord.overtimeMinutes ?? 0) > 0 && (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded bg-[#B8F00F]/20 text-emerald-800 dark:text-[#B8F00F] font-mono font-semibold">
+                      {formatOvertimeDuration(
+                        activeShiftRecord.overtimeMinutes ?? 0
+                      )}
+                    </span>
+                  )}
+                </div>
+              )}
           </div>
 
           {/* Right: Rotating QR Attendance & Geofence Panel */}
           <div className="lg:col-span-5 space-y-4 lg:border-l lg:border-neutral-200 dark:lg:border-[#222222] lg:pl-8">
             <QrAttendanceCard
-              todayRecord={todayRecord}
+              todayRecord={activeShiftRecord}
               hasCheckedIn={hasCheckedIn}
               hasCheckedOut={hasCheckedOut}
               isOnLeaveToday={isOnLeaveToday}
@@ -351,20 +404,48 @@ export default function EmployeeDashboard({
                   </td>
                   <td className="py-3 px-4 font-mono text-xs text-[#000000] dark:text-white tabular-nums whitespace-nowrap">
                     {formatTime12(rec.checkOutTime)}
+                    {rec.isNextDayCheckout ? ' (+1d)' : ''}
                   </td>
                   <td className="py-3 px-4">
                     <AttendanceStatusLabel status={rec.status} />
                   </td>
                   <td className="py-3 px-4 font-mono text-xs tabular-nums whitespace-nowrap">
-                    {rec.lateMinutes > 0 ? (
-                      <span className="text-amber-700 dark:text-amber-400 font-medium">
-                        {formatLateDuration(rec.lateMinutes)}
-                      </span>
-                    ) : (
-                      <span className="text-neutral-400 dark:text-neutral-600">
-                        —
-                      </span>
-                    )}
+                    {(() => {
+                      const effLate =
+                        rec.effectiveLateMinutes ??
+                        Math.max(
+                          0,
+                          (rec.lateMinutes || 0) - (rec.lateOffsetMinutes || 0)
+                        );
+                      const covered = rec.lateOffsetMinutes ?? 0;
+                      const ot = rec.overtimeMinutes ?? 0;
+                      if (effLate === 0 && covered === 0 && ot === 0) {
+                        return (
+                          <span className="text-neutral-400 dark:text-neutral-600">
+                            —
+                          </span>
+                        );
+                      }
+                      return (
+                        <div className="flex flex-col gap-0.5">
+                          {effLate > 0 && (
+                            <span className="text-amber-700 dark:text-amber-400 font-medium">
+                              {formatLateDuration(effLate)}
+                            </span>
+                          )}
+                          {rec.lateMinutes > 0 && effLate === 0 && (
+                            <span className="text-emerald-700 dark:text-[#B8F00F] font-medium">
+                              {rec.lateMinutes}m late covered
+                            </span>
+                          )}
+                          {ot > 0 && (
+                            <span className="text-[#0023BC] dark:text-[#B8F00F] font-medium">
+                              {formatOvertimeDuration(ot)}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </td>
                   <td className="py-3 px-6 text-right font-mono text-xs text-[#000000] dark:text-neutral-200 tabular-nums whitespace-nowrap">
                     {formatHoursDuration(rec.hoursWorked)}

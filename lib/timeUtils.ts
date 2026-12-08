@@ -78,6 +78,7 @@ export function evaluateCheckIn(
 
 /**
  * Computes elapsed hours worked between checkInTime and checkOutTime (decimal hours, >= 0).
+ * Supports overnight shifts where checkOutTime crosses midnight (checkOutTime < checkInTime).
  */
 export function computeHoursWorked(
   checkInTime: string | null,
@@ -85,8 +86,11 @@ export function computeHoursWorked(
 ): number {
   if (!checkInTime || !checkOutTime) return 0;
   const inMins = timeToMinutes(checkInTime);
-  const outMins = timeToMinutes(checkOutTime);
-  if (outMins <= inMins) return 0;
+  let outMins = timeToMinutes(checkOutTime);
+  if (outMins === inMins) return 0;
+  if (outMins < inMins) {
+    outMins += 24 * 60;
+  }
   return Number(((outMins - inMins) / 60).toFixed(2));
 }
 
@@ -113,6 +117,19 @@ export function formatLateDuration(lateMinutes: number): string {
   const h = Math.floor(lateMinutes / 60);
   const m = lateMinutes % 60;
   return m === 0 ? `${h}h late` : `${h}h ${m}m late`;
+}
+
+/**
+ * Formats overtime minutes as "+5m OT" or "+1h 15m OT".
+ */
+export function formatOvertimeDuration(overtimeMinutes: number): string {
+  if (!overtimeMinutes || overtimeMinutes <= 0) return '—';
+  if (overtimeMinutes < 60) {
+    return `+${overtimeMinutes}m OT`;
+  }
+  const h = Math.floor(overtimeMinutes / 60);
+  const m = overtimeMinutes % 60;
+  return m === 0 ? `+${h}h OT` : `+${h}h ${m}m OT`;
 }
 
 /**

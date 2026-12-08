@@ -85,8 +85,8 @@ export async function POST(request: Request) {
     const password = typeof body.password === 'string' ? body.password : '';
     const department =
       typeof body.department === 'string' && body.department.trim()
-        ? body.department.trim()
-        : 'General';
+        ? body.department.trim().slice(0, 100)
+        : '';
     const designation =
       typeof body.designation === 'string' ? body.designation.trim() : '';
     const monthlyBaseSalary = Number(body.monthlyBaseSalary);
@@ -147,9 +147,9 @@ export async function POST(request: Request) {
         400
       );
     }
-    if (timeToMinutes(endTime) <= timeToMinutes(startTime)) {
+    if (timeToMinutes(endTime) === timeToMinutes(startTime)) {
       return jsonNoStore(
-        { error: 'Shift end time must be later than start time.' },
+        { error: 'Shift end time must differ from start time.' },
         400
       );
     }

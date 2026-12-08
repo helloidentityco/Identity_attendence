@@ -149,6 +149,7 @@ export async function PATCH(
           markedBy: 'leave_sync',
           markedByUserId: adminUser.id,
           leaveRequestId: updated.id,
+          leaveType: updated.leaveType,
           notes: noteText,
           updatedAt: now,
         })
@@ -162,6 +163,7 @@ export async function PATCH(
             markedBy: 'leave_sync',
             markedByUserId: adminUser.id,
             leaveRequestId: updated.id,
+            leaveType: updated.leaveType,
             notes: noteText,
             updatedAt: now,
           },

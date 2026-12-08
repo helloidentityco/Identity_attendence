@@ -91,12 +91,9 @@ export default function PayslipDocument({
 
         <div>
           <p className="text-neutral-500 dark:text-neutral-400 print:text-neutral-600">
-            Department &amp; Role
+            Designation
           </p>
           <p className="font-medium text-[#000000] dark:text-white print:text-[#000000] mt-0.5">
-            {slip.department}
-          </p>
-          <p className="text-neutral-500 dark:text-neutral-400 print:text-neutral-600">
             {slip.designation}
           </p>
         </div>

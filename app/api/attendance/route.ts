@@ -1,17 +1,22 @@
 import { and, desc, eq, gte, lte, type SQL } from 'drizzle-orm';
 import { attendanceLogs, db, users } from '@/db';
 import {
+  computeLateOffsetAndOvertime,
   isValidHHMM,
   isValidIsoDate,
   isValidUuid,
   isValidYearMonth,
   mapDbAttendanceToUi,
+  mapDbLeaveTypeToUi,
   mapUiAttendanceStatusToDb,
+  parseLeaveTypeInput,
+  resolveCheckoutTimestamp,
+  resolveShiftWindow,
   toKarachiTimestamp,
+  type DbLeaveType,
 } from '@/lib/dbMappers';
 import { performCheckIn, performCheckOut } from '@/lib/attendanceService';
 import { jsonNoStore, requireSession } from '@/lib/serverSession';
-import { timeToMinutes } from '@/lib/timeUtils';
 import { AttendanceStatus } from '@/types';
 
 export const dynamic = 'force-dynamic';
@@ -116,9 +121,12 @@ export async function POST(request: Request) {
       customTime24?: unknown;
       graceMinutes?: unknown;
       status?: unknown;
+      payType?: unknown;
+      leaveType?: unknown;
       checkInTime?: unknown;
       checkOutTime?: unknown;
       notes?: unknown;
+      note?: unknown;
     } | null;
 
     if (!body || typeof body !== 'object') {
@@ -143,7 +151,7 @@ export async function POST(request: Request) {
       return jsonNoStore(
         {
           error:
-            'Direct check-in/check-out is disabled. Please scan the office QR code from your PC using your phone.',
+            'Direct unverified check-in/check-out is disabled. Please scan the office QR code or verify your office location.',
           code: 'QR_VERIFICATION_REQUIRED',
         },
         403
@@ -216,7 +224,21 @@ export async function POST(request: Request) {
     const employeeId =
       typeof body.employeeId === 'string' ? body.employeeId.trim() : '';
     const date = typeof body.date === 'string' ? body.date.trim() : '';
-    const uiStatus = body.status as AttendanceStatus;
+    const rawStatus = typeof body.status === 'string' ? body.status.trim() : '';
+
+    let uiStatus: AttendanceStatus | null = null;
+    if (rawStatus === 'Present' || rawStatus === 'On Time') {
+      uiStatus = 'On Time';
+    } else if (rawStatus === 'Leave') {
+      uiStatus = body.payType === 'unpaid' ? 'Unpaid Leave' : 'Paid Leave';
+    } else if (
+      rawStatus === 'Late' ||
+      rawStatus === 'Absent' ||
+      rawStatus === 'Paid Leave' ||
+      rawStatus === 'Unpaid Leave'
+    ) {
+      uiStatus = rawStatus;
+    }
 
     if (!isValidUuid(employeeId)) {
       return jsonNoStore({ error: 'Valid employeeId is required.' }, 400);
@@ -225,15 +247,24 @@ export async function POST(request: Request) {
       return jsonNoStore({ error: 'Date must use YYYY-MM-DD format.' }, 400);
     }
 
-    const allowedManualStatuses: AttendanceStatus[] = [
-      'On Time',
-      'Late',
-      'Absent',
-      'Paid Leave',
-      'Unpaid Leave',
-    ];
-    if (!allowedManualStatuses.includes(uiStatus)) {
+    if (!uiStatus) {
       return jsonNoStore({ error: 'Invalid manual attendance status.' }, 400);
+    }
+
+    const isLeaveStatus =
+      uiStatus === 'Paid Leave' || uiStatus === 'Unpaid Leave';
+    let parsedLeaveType: DbLeaveType | null = null;
+    if (isLeaveStatus) {
+      parsedLeaveType = parseLeaveTypeInput(body.leaveType);
+      if (!parsedLeaveType) {
+        return jsonNoStore(
+          {
+            error:
+              'Please select a valid Leave Type (Annual Leave, Sick Leave, Personal Leave, or Emergency Leave).',
+          },
+          400
+        );
+      }
     }
 
     const [employee] = await db
@@ -259,15 +290,20 @@ export async function POST(request: Request) {
 
     const scheduledStart = existing?.scheduledStart ?? employee.shiftStart;
     const scheduledEnd = existing?.scheduledEnd ?? employee.shiftEnd;
-    const cleanNotes =
-      typeof body.notes === 'string' && body.notes.trim()
-        ? body.notes.trim()
-        : null;
+    const rawNoteInput =
+      typeof body.notes === 'string'
+        ? body.notes
+        : typeof body.note === 'string'
+          ? body.note
+          : '';
+    const cleanNotes = rawNoteInput.trim() ? rawNoteInput.trim() : null;
 
     let checkInAt: Date | null = null;
     let checkOutAt: Date | null = null;
     let lateMinutes = 0;
-    const dbStatus = mapUiAttendanceStatusToDb(uiStatus);
+    let lateOffsetMinutes = 0;
+    let overtimeMinutes = 0;
+    let dbStatus = mapUiAttendanceStatusToDb(uiStatus);
 
     if (uiStatus === 'On Time' || uiStatus === 'Late') {
       const checkInStr =
@@ -285,21 +321,37 @@ export async function POST(request: Request) {
 
       checkInAt = toKarachiTimestamp(date, checkInStr);
       if (checkOutStr) {
-        const candidateOut = toKarachiTimestamp(date, checkOutStr);
-        if (candidateOut < checkInAt) {
-          return jsonNoStore(
-            { error: 'Check-out time must be later than check-in time.' },
-            400
-          );
-        }
-        checkOutAt = candidateOut;
+        checkOutAt = resolveCheckoutTimestamp(date, checkInAt, checkOutStr);
       }
+
+      const { shiftStartAt, shiftEndAt } = resolveShiftWindow(
+        date,
+        scheduledStart,
+        scheduledEnd
+      );
 
       if (uiStatus === 'Late') {
         lateMinutes = Math.max(
           0,
-          timeToMinutes(checkInStr) - timeToMinutes(scheduledStart)
+          Math.floor((checkInAt.getTime() - shiftStartAt.getTime()) / 60000)
         );
+      }
+
+      if (checkOutAt) {
+        const calc = computeLateOffsetAndOvertime({
+          lateMinutes,
+          checkOutAt,
+          shiftEndAt,
+        });
+        lateOffsetMinutes = calc.lateOffsetMinutes;
+        overtimeMinutes = calc.overtimeMinutes;
+        if (
+          dbStatus === 'late' &&
+          lateMinutes > 0 &&
+          calc.effectiveLateMinutes === 0
+        ) {
+          dbStatus = 'on_time';
+        }
       }
     }
 
@@ -308,7 +360,9 @@ export async function POST(request: Request) {
         ? 'Marked Absent by Admin'
         : uiStatus === 'On Time'
           ? 'Marked Present by Admin'
-          : null;
+          : isLeaveStatus && parsedLeaveType
+            ? `${mapDbLeaveTypeToUi(parsedLeaveType)} (${uiStatus})`
+            : null;
 
     const now = new Date();
     const [saved] = await db
@@ -322,9 +376,12 @@ export async function POST(request: Request) {
         checkOutAt,
         status: dbStatus,
         lateMinutes,
+        lateOffsetMinutes,
+        overtimeMinutes,
         markedBy: 'admin',
         markedByUserId: actor.id,
         leaveRequestId: null,
+        leaveType: isLeaveStatus ? parsedLeaveType : null,
         notes: cleanNotes ?? defaultNote,
         updatedAt: now,
       })
@@ -337,9 +394,12 @@ export async function POST(request: Request) {
           checkOutAt,
           status: dbStatus,
           lateMinutes,
+          lateOffsetMinutes,
+          overtimeMinutes,
           markedBy: 'admin',
           markedByUserId: actor.id,
           leaveRequestId: null,
+          leaveType: isLeaveStatus ? parsedLeaveType : null,
           notes: cleanNotes ?? defaultNote,
           updatedAt: now,
         },

@@ -121,6 +121,7 @@ export interface ComputedPayrollSlip {
   unpaidLeaveDays: number;
   overQuotaLeaveDays: number;
   totalUnpaidLeaveAndAbsentDays: number;
+  totalOvertimeMinutes: number;
 
   // Detailed Dates
   lateDates: { date: string; lateMinutes: number; checkInTime: string | null }[];
@@ -331,7 +332,10 @@ export function resolveShiftHours(
   if (!startTime || !endTime) return fallback;
   const startMins = timeToMinutes(startTime);
   const endMins = timeToMinutes(endTime);
-  const diffMins = endMins - startMins;
+  let diffMins = endMins - startMins;
+  if (diffMins < 0) {
+    diffMins += 24 * 60;
+  }
   if (!Number.isFinite(diffMins) || diffMins <= 0) return fallback;
   return roundDays(Math.max(1, diffMins / 60));
 }
@@ -495,7 +499,8 @@ export function evaluateEmployeePaidLeaveQuota(
   month: string,
   leaveRequests: LeaveRequest[],
   paidLeaveAttendanceDates: string[],
-  quotas: PaidLeaveQuotaPolicy = DEFAULT_PAYROLL_SETTINGS.paidLeaveQuotas
+  quotas: PaidLeaveQuotaPolicy = DEFAULT_PAYROLL_SETTINGS.paidLeaveQuotas,
+  attendanceLeaveTypeByDate: Record<string, LeaveType> = {}
 ): {
   balances: PaidLeaveBalanceSummary;
   withinQuotaDates: string[];
@@ -529,10 +534,14 @@ export function evaluateEmployeePaidLeaveQuota(
     }
   }
 
-  // Ensure any attendance-logged Paid Leave dates in the current month are accounted for (default: casual)
+  // Ensure any attendance-logged Paid Leave dates in the current month use their stored leaveType (fallback: casual)
   for (const d of paidLeaveAttendanceDates) {
     if (d.startsWith(month) && !dateCategoryMap.has(d)) {
-      dateCategoryMap.set(d, 'casual');
+      const attLeaveType = attendanceLeaveTypeByDate[d];
+      dateCategoryMap.set(
+        d,
+        attLeaveType ? mapLeaveTypeToCategory(attLeaveType) : 'casual'
+      );
     }
   }
 
@@ -684,12 +693,14 @@ export function computeEmployeePayrollSlip(
     .sort((a, b) => a.date.localeCompare(b.date));
 
   let onTimeDays = 0;
+  let totalOvertimeMinutes = 0;
   const lateDates: {
     date: string;
     lateMinutes: number;
     checkInTime: string | null;
   }[] = [];
   const rawPaidLeaveDates: string[] = [];
+  const attendanceLeaveTypeByDate: Record<string, LeaveType> = {};
   const unpaidLeaveDates: string[] = [];
   const absentDates: string[] = [];
   const halfDayDates: {
@@ -699,17 +710,27 @@ export function computeEmployeePayrollSlip(
   }[] = [];
 
   for (const rec of monthRecords) {
+    totalOvertimeMinutes += Math.max(0, rec.overtimeMinutes ?? 0);
+
     switch (rec.status) {
       case 'On Time':
         onTimeDays += 1;
         break;
-      case 'Late':
-        lateDates.push({
-          date: rec.date,
-          lateMinutes: Math.max(0, rec.lateMinutes || 0),
-          checkInTime: rec.checkInTime,
-        });
+      case 'Late': {
+        const effectiveLateMins =
+          rec.effectiveLateMinutes ??
+          Math.max(0, (rec.lateMinutes || 0) - (rec.lateOffsetMinutes || 0));
+        if ((rec.lateMinutes || 0) > 0 && effectiveLateMins === 0) {
+          onTimeDays += 1;
+        } else {
+          lateDates.push({
+            date: rec.date,
+            lateMinutes: effectiveLateMins,
+            checkInTime: rec.checkInTime,
+          });
+        }
         break;
+      }
       case 'Half-Day': {
         const coveredByPaidLeave = Boolean(
           rec.notes && /paid\s*leave/i.test(rec.notes)
@@ -723,6 +744,9 @@ export function computeEmployeePayrollSlip(
       }
       case 'Paid Leave':
         rawPaidLeaveDates.push(rec.date);
+        if (rec.leaveType) {
+          attendanceLeaveTypeByDate[rec.date] = rec.leaveType;
+        }
         break;
       case 'Unpaid Leave':
         unpaidLeaveDates.push(rec.date);
@@ -739,7 +763,8 @@ export function computeEmployeePayrollSlip(
     month,
     leaveRequests,
     rawPaidLeaveDates,
-    settings.paidLeaveQuotas
+    settings.paidLeaveQuotas,
+    attendanceLeaveTypeByDate
   );
 
   const paidLeaveDates = quotaEval.withinQuotaDates;
@@ -854,6 +879,7 @@ export function computeEmployeePayrollSlip(
     unpaidLeaveDays,
     overQuotaLeaveDays,
     totalUnpaidLeaveAndAbsentDays,
+    totalOvertimeMinutes,
 
     lateDates,
     paidLeaveDates,

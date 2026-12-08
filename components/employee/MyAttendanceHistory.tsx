@@ -9,6 +9,7 @@ import {
   formatLateDuration,
   formatLocalMonth,
   formatMonthLabel,
+  formatOvertimeDuration,
   formatShiftRange,
   formatTime12,
 } from '@/lib/timeUtils';
@@ -70,7 +71,9 @@ export default function MyAttendanceHistory() {
       if (r.status === 'On Time') onTime++;
       else if (r.status === 'Late') {
         late++;
-        totalLateMins += r.lateMinutes;
+        totalLateMins +=
+          r.effectiveLateMinutes ??
+          Math.max(0, (r.lateMinutes || 0) - (r.lateOffsetMinutes || 0));
       } else {
         leaveOrAbsent++;
       }
@@ -213,20 +216,57 @@ export default function MyAttendanceHistory() {
                     </td>
                     <td className="py-3 px-4 font-mono text-xs text-[#000000] dark:text-white tabular-nums whitespace-nowrap">
                       {formatTime12(rec.checkOutTime)}
+                      {rec.isNextDayCheckout ? ' (+1d)' : ''}
                     </td>
                     <td className="py-3 px-4">
                       <AttendanceStatusLabel status={rec.status} />
+                      {(rec.status === 'Paid Leave' ||
+                        rec.status === 'Unpaid Leave') &&
+                        rec.leaveType && (
+                          <div className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-1">
+                            {rec.leaveType}
+                          </div>
+                        )}
                     </td>
                     <td className="py-3 px-4 font-mono text-xs tabular-nums whitespace-nowrap">
-                      {rec.lateMinutes > 0 ? (
-                        <span className="text-amber-700 dark:text-amber-400 font-medium">
-                          {formatLateDuration(rec.lateMinutes)}
-                        </span>
-                      ) : (
-                        <span className="text-neutral-400 dark:text-neutral-600">
-                          —
-                        </span>
-                      )}
+                      {(() => {
+                        const effLate =
+                          rec.effectiveLateMinutes ??
+                          Math.max(
+                            0,
+                            (rec.lateMinutes || 0) -
+                              (rec.lateOffsetMinutes || 0)
+                          );
+                        const covered = rec.lateOffsetMinutes ?? 0;
+                        const ot = rec.overtimeMinutes ?? 0;
+                        if (effLate === 0 && covered === 0 && ot === 0) {
+                          return (
+                            <span className="text-neutral-400 dark:text-neutral-600">
+                              —
+                            </span>
+                          );
+                        }
+                        return (
+                          <div className="flex flex-col gap-0.5">
+                            {effLate > 0 && (
+                              <span className="text-amber-700 dark:text-amber-400 font-medium">
+                                {formatLateDuration(effLate)}
+                                {covered > 0 ? ` (${covered}m covered)` : ''}
+                              </span>
+                            )}
+                            {rec.lateMinutes > 0 && effLate === 0 && (
+                              <span className="text-emerald-700 dark:text-[#B8F00F] font-medium">
+                                {rec.lateMinutes}m late covered
+                              </span>
+                            )}
+                            {ot > 0 && (
+                              <span className="text-[#0023BC] dark:text-[#B8F00F] font-medium">
+                                {formatOvertimeDuration(ot)}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </td>
                     <td className="py-3 px-4 text-xs text-neutral-500 dark:text-neutral-400 max-w-xs truncate">
                       {rec.notes ?? '—'}

@@ -19,6 +19,7 @@ import {
   formatLocalDate,
   formatLocalMonth,
   formatMonthLabel,
+  formatOvertimeDuration,
   formatShiftRange,
   formatTime12,
 } from '@/lib/timeUtils';
@@ -48,7 +49,7 @@ export default function AdminAttendanceLog() {
   const [modalTarget, setModalTarget] = useState<{
     employeeId?: string;
     date?: string;
-    status?: 'On Time' | 'Absent';
+    status?: 'On Time' | 'Absent' | 'Paid Leave' | 'Unpaid Leave';
   } | null>(null);
   const [feedbackMsg, setFeedbackMsg] = useState('');
 
@@ -117,7 +118,9 @@ export default function AdminAttendanceLog() {
       if (rec.status === 'On Time') onTime++;
       else if (rec.status === 'Late') {
         late++;
-        totalLateMinutes += rec.lateMinutes;
+        totalLateMinutes +=
+          rec.effectiveLateMinutes ??
+          Math.max(0, (rec.lateMinutes || 0) - (rec.lateOffsetMinutes || 0));
       } else if (rec.status === 'Absent') {
         absent++;
       } else {
@@ -395,7 +398,7 @@ export default function AdminAttendanceLog() {
                           {emp?.name ?? 'Unknown'}
                         </div>
                         <div className="font-mono text-xs text-neutral-500 dark:text-neutral-400 tabular-nums">
-                          {emp?.employeeCode ?? '—'} · {emp?.department ?? '—'}
+                          {emp?.employeeCode ?? '—'} · {emp?.designation ?? '—'}
                         </div>
                       </td>
                       <td className="py-3 px-4 font-mono text-xs text-neutral-600 dark:text-neutral-400 tabular-nums whitespace-nowrap">
@@ -406,19 +409,53 @@ export default function AdminAttendanceLog() {
                       </td>
                       <td className="py-3 px-4 font-mono text-xs text-[#000000] dark:text-white tabular-nums whitespace-nowrap">
                         {formatTime12(rec.checkOutTime)}
+                        {rec.isNextDayCheckout ? ' (+1d)' : ''}
                       </td>
                       <td className="py-3 px-4">
                         <AttendanceStatusLabel status={rec.status} />
+                        {(rec.status === 'Paid Leave' ||
+                          rec.status === 'Unpaid Leave') &&
+                          rec.leaveType && (
+                            <div className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-1">
+                              {rec.leaveType}
+                            </div>
+                          )}
                       </td>
                       <td className="py-3 px-4 font-mono text-xs tabular-nums whitespace-nowrap">
-                        {rec.lateMinutes > 0 ? (
-                          <div className="text-amber-700 dark:text-amber-400 font-medium">
-                            {formatLateDuration(rec.lateMinutes)}
-                          </div>
-                        ) : null}
-                        <div className="text-neutral-600 dark:text-neutral-300">
-                          {formatHoursDuration(rec.hoursWorked)}
-                        </div>
+                        {(() => {
+                          const effLate =
+                            rec.effectiveLateMinutes ??
+                            Math.max(
+                              0,
+                              (rec.lateMinutes || 0) -
+                                (rec.lateOffsetMinutes || 0)
+                            );
+                          const covered = rec.lateOffsetMinutes ?? 0;
+                          const ot = rec.overtimeMinutes ?? 0;
+                          return (
+                            <>
+                              {effLate > 0 && (
+                                <div className="text-amber-700 dark:text-amber-400 font-medium">
+                                  {formatLateDuration(effLate)}
+                                  {covered > 0 ? ` (${covered}m covered)` : ''}
+                                </div>
+                              )}
+                              {rec.lateMinutes > 0 && effLate === 0 && (
+                                <div className="text-emerald-700 dark:text-[#B8F00F] font-medium">
+                                  {rec.lateMinutes}m late covered
+                                </div>
+                              )}
+                              {ot > 0 && (
+                                <div className="text-[#0023BC] dark:text-[#B8F00F] font-medium">
+                                  {formatOvertimeDuration(ot)}
+                                </div>
+                              )}
+                              <div className="text-neutral-600 dark:text-neutral-300">
+                                {formatHoursDuration(rec.hoursWorked)}
+                              </div>
+                            </>
+                          );
+                        })()}
                       </td>
                       <td className="py-3 px-6 text-right whitespace-nowrap">
                         <div className="inline-flex items-center justify-end gap-1.5">
@@ -466,7 +503,13 @@ export default function AdminAttendanceLog() {
                               setModalTarget({
                                 employeeId: rec.employeeId,
                                 date: rec.date,
-                                status: isAbsent ? 'Absent' : 'On Time',
+                                status:
+                                  rec.status === 'Absent'
+                                    ? 'Absent'
+                                    : rec.status === 'Paid Leave' ||
+                                        rec.status === 'Unpaid Leave'
+                                      ? rec.status
+                                      : 'On Time',
                               })
                             }
                             title={`Edit attendance for ${emp?.name ?? 'employee'} on ${rec.date}`}

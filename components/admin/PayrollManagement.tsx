@@ -99,7 +99,7 @@ export default function PayrollManagement() {
       return (
         s.employeeName.toLowerCase().includes(q) ||
         s.employeeCode.toLowerCase().includes(q) ||
-        s.department.toLowerCase().includes(q)
+        s.designation.toLowerCase().includes(q)
       );
     });
   }, [slips, searchQuery, statusFilter]);
@@ -271,7 +271,7 @@ export default function PayrollManagement() {
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Filter employee, code, or department..."
+                placeholder="Filter employee, code, or designation..."
                 className="w-full pl-9 pr-3 py-2 text-sm bg-white dark:bg-[#000000] text-[#000000] dark:text-white border border-neutral-200 dark:border-[#2A2A2A] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0023BC]"
               />
             </div>
@@ -356,7 +356,7 @@ export default function PayrollManagement() {
                           {slip.employeeName}
                         </div>
                         <div className="font-mono text-xs text-neutral-500 dark:text-neutral-400 tabular-nums">
-                          {slip.employeeCode} · {slip.department}
+                          {slip.employeeCode} · {slip.designation}
                         </div>
                       </td>
 

@@ -15,7 +15,11 @@ import {
 } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
 import { AttendanceRecord } from '@/types';
-import { formatHoursDuration, formatTime12 } from '@/lib/timeUtils';
+import {
+  formatHoursDuration,
+  formatOvertimeDuration,
+  formatTime12,
+} from '@/lib/timeUtils';
 import { AttendanceStatusLabel } from '@/components/StatusLabel';
 
 type QrActionType = 'check_in' | 'check_out';
@@ -66,8 +70,13 @@ export default function QrAttendanceCard({
   const [verifiedBanner, setVerifiedBanner] = useState<string>('');
   const [justVerifiedAction, setJustVerifiedAction] =
     useState<QrActionType | null>(null);
+  const [isDirectVerifying, setIsDirectVerifying] = useState(false);
+  const [directVerifyingLabel, setDirectVerifyingLabel] = useState('');
+  const [directError, setDirectError] = useState('');
 
   const isGeneratingRef = useRef(false);
+  const isDirectVerifyingRef = useRef(false);
+  const justVerifiedActionRef = useRef<QrActionType | null>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -138,9 +147,11 @@ export default function QrAttendanceCard({
   // Clear local transient flags once attendance state catches up
   useEffect(() => {
     if (hasCheckedIn && justVerifiedAction === 'check_in') {
+      justVerifiedActionRef.current = null;
       setJustVerifiedAction(null);
     }
     if (hasCheckedOut && justVerifiedAction === 'check_out') {
+      justVerifiedActionRef.current = null;
       setJustVerifiedAction(null);
     }
   }, [hasCheckedIn, hasCheckedOut, justVerifiedAction]);
@@ -217,7 +228,14 @@ export default function QrAttendanceCard({
     let controller: AbortController | null = null;
 
     const pollOnce = async () => {
-      if (isDisposed || document.visibilityState !== 'visible') return;
+      if (
+        isDisposed ||
+        document.visibilityState !== 'visible' ||
+        isDirectVerifyingRef.current ||
+        justVerifiedActionRef.current !== null
+      ) {
+        return;
+      }
 
       controller?.abort();
       controller = new AbortController();
@@ -237,6 +255,7 @@ export default function QrAttendanceCard({
         if (!data || isDisposed) return;
 
         if (data.status === 'verified') {
+          justVerifiedActionRef.current = activeActionType;
           setQrData(null);
           setIsCheckOutQrOpen(false);
           setJustVerifiedAction(activeActionType);
@@ -250,6 +269,12 @@ export default function QrAttendanceCard({
         }
 
         if (data.status === 'expired' || data.status === 'revoked') {
+          if (
+            isDirectVerifyingRef.current ||
+            justVerifiedActionRef.current !== null
+          ) {
+            return;
+          }
           const panelStillActive =
             (!hasCheckedIn && !isOnLeaveToday) ||
             (hasCheckedIn && !hasCheckedOut && isCheckOutQrOpen);
@@ -292,6 +317,7 @@ export default function QrAttendanceCard({
   const handleOpenCheckOutQr = () => {
     setVerifiedBanner('');
     setGenerateError('');
+    setDirectError('');
     setIsCheckOutQrOpen(true);
     void generateQr();
   };
@@ -300,6 +326,186 @@ export default function QrAttendanceCard({
     setIsCheckOutQrOpen(false);
     setQrData(null);
     setGenerateError('');
+    setDirectError('');
+  };
+
+  const handleDirectGeofenceAction = useCallback(
+    (action: QrActionType) => {
+      if (isDirectVerifyingRef.current) return;
+
+      setDirectError('');
+      setVerifiedBanner('');
+
+      if (typeof window !== 'undefined' && !window.isSecureContext) {
+        setDirectError(
+          'Mobile browsers require HTTPS to access GPS location. Please open this app over HTTPS.'
+        );
+        return;
+      }
+
+      if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
+        setDirectError(
+          'Geolocation is not supported by your browser. Please use Chrome or Safari on your phone.'
+        );
+        return;
+      }
+
+      isDirectVerifyingRef.current = true;
+      setIsDirectVerifying(true);
+      setDirectVerifyingLabel('Getting GPS location...');
+
+      navigator.geolocation.getCurrentPosition(
+        async (pos) => {
+          if (!mountedRef.current) return;
+          setDirectVerifyingLabel('Verifying office location...');
+
+          try {
+            const res = await fetch('/api/attendance/geofence', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              credentials: 'include',
+              cache: 'no-store',
+              body: JSON.stringify({
+                action,
+                latitude: pos.coords.latitude,
+                longitude: pos.coords.longitude,
+                accuracyMeters: Number.isFinite(pos.coords.accuracy)
+                  ? pos.coords.accuracy
+                  : undefined,
+              }),
+            });
+
+            const data = (await res.json().catch(() => null)) as {
+              marked?: boolean;
+              code?: string;
+              distanceMeters?: number;
+              maxRadiusMeters?: number;
+              message?: string;
+            } | null;
+
+            if (!mountedRef.current) return;
+
+            if (!res.ok || !data?.marked) {
+              if (data?.code === 'OUT_OF_RANGE') {
+                setDirectError(
+                  `Attendance rejected — you are ${data.distanceMeters ?? '?'}m from the office (${data.maxRadiusMeters ?? 50}m allowed).`
+                );
+              } else {
+                setDirectError(
+                  data?.message ?? 'Unable to verify office location.'
+                );
+                if (res.status === 409) {
+                  void refreshAttendance();
+                }
+              }
+              return;
+            }
+
+            justVerifiedActionRef.current = action;
+            setQrData(null);
+            setIsCheckOutQrOpen(false);
+            setJustVerifiedAction(action);
+            setVerifiedBanner(
+              data.message ??
+                `${action === 'check_in' ? 'Check-In' : 'Check-Out'} marked via verified office location (${data.distanceMeters ?? 0}m from office).`
+            );
+            await refreshAttendance();
+          } catch {
+            if (!mountedRef.current) return;
+            setDirectError(
+              'Network error while verifying office location. Please try again.'
+            );
+          } finally {
+            isDirectVerifyingRef.current = false;
+            if (mountedRef.current) {
+              setIsDirectVerifying(false);
+              setDirectVerifyingLabel('');
+            }
+          }
+        },
+        (geoErr) => {
+          isDirectVerifyingRef.current = false;
+          if (!mountedRef.current) return;
+          setIsDirectVerifying(false);
+          setDirectVerifyingLabel('');
+
+          if (geoErr.code === 1) {
+            setDirectError(
+              'Location permission denied. Please allow location access in your browser settings and try again.'
+            );
+          } else if (geoErr.code === 3) {
+            setDirectError(
+              'Location request timed out. Enable high-accuracy GPS / Location Services and try again.'
+            );
+          } else {
+            setDirectError(
+              'Unable to determine your GPS location. Please enable Location Services on your device and try again.'
+            );
+          }
+        },
+        {
+          enableHighAccuracy: true,
+          timeout: 15000,
+          maximumAge: 0,
+        }
+      );
+    },
+    [refreshAttendance]
+  );
+
+  const renderDirectActionBlock = (action: QrActionType) => {
+    const isCheckIn = action === 'check_in';
+    const buttonLabel = isCheckIn
+      ? 'Check In Directly (Verify Location)'
+      : 'Check Out Directly (Verify Location)';
+    const helperText = isCheckIn
+      ? 'On your phone? Mark check-in directly using GPS location (within 50m of office).'
+      : 'On your phone? Mark check-out directly using GPS location (within 50m of office).';
+
+    return (
+      <div className="space-y-2.5 pt-1">
+        <div className="relative flex items-center py-1">
+          <div className="flex-grow border-t border-neutral-200 dark:border-[#242424]" />
+          <span className="shrink-0 mx-3 text-[11px] font-semibold uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
+            OR
+          </span>
+          <div className="flex-grow border-t border-neutral-200 dark:border-[#242424]" />
+        </div>
+
+        <button
+          type="button"
+          onClick={() => handleDirectGeofenceAction(action)}
+          disabled={isDirectVerifying}
+          className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 text-sm font-semibold text-white bg-[#0023BC] hover:bg-[#001B94] rounded-lg transition-colors cursor-pointer disabled:opacity-65 disabled:cursor-not-allowed"
+        >
+          {isDirectVerifying ? (
+            <>
+              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+              <span>{directVerifyingLabel || 'Verifying...'}</span>
+            </>
+          ) : (
+            <>
+              <MapPin className="w-4 h-4 shrink-0" />
+              <span>{buttonLabel}</span>
+            </>
+          )}
+        </button>
+
+        <p className="text-[11px] text-center text-neutral-500 dark:text-neutral-400 leading-relaxed">
+          {helperText}
+        </p>
+
+        {directError && (
+          <div
+            role="alert"
+            className="px-3.5 py-2.5 text-xs font-medium text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-900 rounded-lg flex items-start gap-2"
+          >
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{directError}</span>
+          </div>
+        )}
+      </div>
+    );
   };
 
   // 1. On Approved Leave Today
@@ -366,6 +572,7 @@ export default function QrAttendanceCard({
               </p>
               <p className="font-mono font-semibold text-[#000000] dark:text-white mt-0.5">
                 {formatTime12(todayRecord?.checkOutTime ?? null)}
+                {todayRecord?.isNextDayCheckout ? ' (+1d)' : ''}
               </p>
             </div>
             <div>
@@ -375,6 +582,24 @@ export default function QrAttendanceCard({
               </p>
             </div>
           </div>
+
+          {((todayRecord?.overtimeMinutes ?? 0) > 0 ||
+            ((todayRecord?.lateMinutes ?? 0) > 0 &&
+              (todayRecord?.lateOffsetMinutes ?? 0) > 0)) && (
+            <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] font-mono">
+              {(todayRecord?.lateMinutes ?? 0) > 0 &&
+                (todayRecord?.lateOffsetMinutes ?? 0) > 0 && (
+                  <span className="px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 font-semibold">
+                    {todayRecord?.lateOffsetMinutes}m late covered
+                  </span>
+                )}
+              {(todayRecord?.overtimeMinutes ?? 0) > 0 && (
+                <span className="px-2 py-0.5 rounded bg-[#B8F00F]/30 text-[#000000] dark:text-[#B8F00F] font-semibold">
+                  {formatOvertimeDuration(todayRecord?.overtimeMinutes ?? 0)}
+                </span>
+              )}
+            </div>
+          )}
         </div>
       </div>
     );
@@ -420,6 +645,8 @@ export default function QrAttendanceCard({
             When you are ready to leave the office, generate a 5-minute
             Check-Out QR code and scan it with your phone within 50m.
           </p>
+
+          {renderDirectActionBlock('check_out')}
         </div>
       </div>
     );
@@ -538,6 +765,8 @@ export default function QrAttendanceCard({
             </button>
           )}
         </div>
+
+        {renderDirectActionBlock(isCheckOutMode ? 'check_out' : 'check_in')}
       </div>
     </div>
   );

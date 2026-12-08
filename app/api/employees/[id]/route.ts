@@ -157,10 +157,9 @@ export async function PATCH(
 
     if (body.department !== undefined) {
       const department =
-        typeof body.department === 'string' ? body.department.trim() : '';
-      if (!department) {
-        return jsonNoStore({ error: 'Department cannot be empty.' }, 400);
-      }
+        typeof body.department === 'string'
+          ? body.department.trim().slice(0, 100)
+          : '';
       nextValues.department = department;
     }
 
@@ -202,9 +201,9 @@ export async function PATCH(
           400
         );
       }
-      if (timeToMinutes(endTime) <= timeToMinutes(startTime)) {
+      if (timeToMinutes(endTime) === timeToMinutes(startTime)) {
         return jsonNoStore(
-          { error: 'Shift end time must be later than start time.' },
+          { error: 'Shift end time must differ from start time.' },
           400
         );
       }

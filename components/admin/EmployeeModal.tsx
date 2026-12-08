@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { Eye, EyeOff, Trash2, Upload, X } from 'lucide-react';
 import { Employee, EmployeeStatus } from '@/types';
 import { formatLocalDate, timeToMinutes } from '@/lib/timeUtils';
@@ -18,16 +18,6 @@ interface EmployeeModalProps {
     existingId?: string
   ) => Promise<AuthActionResult>;
 }
-
-const DEPARTMENTS = [
-  'Engineering',
-  'Product Design',
-  'Operations',
-  'Finance',
-  'People & HR',
-  'Customer Success',
-  'Marketing',
-];
 
 function formatSalaryInput(raw: string): string {
   const sanitized = raw.replace(/[^0-9.]/g, '');
@@ -63,7 +53,7 @@ export default function EmployeeModal({
   onClose,
   onSave,
 }: EmployeeModalProps) {
-  const { uploadEmployeeAvatar } = useApp();
+  const { uploadEmployeeAvatar, designations } = useApp();
   const salaryInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -71,12 +61,21 @@ export default function EmployeeModal({
   const [email, setEmail] = useState(editingEmployee?.email ?? '');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [department, setDepartment] = useState(
-    editingEmployee?.department ?? 'Engineering'
-  );
   const [designation, setDesignation] = useState(
     editingEmployee?.designation ?? ''
   );
+
+  const designationOptions = useMemo(() => {
+    const names = designations.map((d) => d.name);
+    const current = editingEmployee?.designation?.trim();
+    if (
+      current &&
+      !names.some((n) => n.toLowerCase() === current.toLowerCase())
+    ) {
+      return [current, ...names];
+    }
+    return names;
+  }, [designations, editingEmployee]);
   const [monthlyBaseSalary, setMonthlyBaseSalary] = useState(() =>
     editingEmployee
       ? formatSalaryInput(String(editingEmployee.monthlyBaseSalary))
@@ -189,8 +188,8 @@ export default function EmployeeModal({
       setError('Monthly base salary must be a positive number.');
       return;
     }
-    if (timeToMinutes(endTime) <= timeToMinutes(startTime)) {
-      setError('Shift end time must be later than start time.');
+    if (timeToMinutes(endTime) === timeToMinutes(startTime)) {
+      setError('Shift end time must differ from start time.');
       return;
     }
 
@@ -204,7 +203,6 @@ export default function EmployeeModal({
           name: trimmedName,
           email: trimmedEmail,
           ...(password ? { password } : {}),
-          department,
           designation: trimmedDesignation,
           monthlyBaseSalary: cleanSalary,
           schedule: { startTime, endTime },
@@ -397,36 +395,30 @@ export default function EmployeeModal({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
-                Department
-              </label>
-              <select
-                value={department}
-                onChange={(e) => setDepartment(e.target.value)}
-                className="w-full px-3 py-2 text-sm bg-white dark:bg-[#000000] text-[#000000] dark:text-white border border-neutral-300 dark:border-[#2A2A2A] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0023BC]"
-              >
-                {DEPARTMENTS.map((dept) => (
-                  <option key={dept} value={dept}>
-                    {dept}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
-                Designation
-              </label>
-              <input
-                type="text"
-                value={designation}
-                onChange={(e) => setDesignation(e.target.value)}
-                placeholder="e.g. Product Manager"
-                className="w-full px-3 py-2 text-sm bg-white dark:bg-[#000000] text-[#000000] dark:text-white border border-neutral-300 dark:border-[#2A2A2A] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0023BC]"
-              />
-            </div>
+          <div>
+            <label
+              htmlFor="employee-designation-select"
+              className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1"
+            >
+              Designation
+            </label>
+            <select
+              id="employee-designation-select"
+              value={designation}
+              onChange={(e) => setDesignation(e.target.value)}
+              className="w-full px-3 py-2 text-sm bg-white dark:bg-[#000000] text-[#000000] dark:text-white border border-neutral-300 dark:border-[#2A2A2A] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0023BC]"
+            >
+              <option value="" disabled>
+                {designationOptions.length === 0
+                  ? 'No designations available — add one first'
+                  : 'Select a designation...'}
+              </option>
+              {designationOptions.map((desig) => (
+                <option key={desig} value={desig}>
+                  {desig}
+                </option>
+              ))}
+            </select>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">

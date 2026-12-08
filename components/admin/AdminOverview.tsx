@@ -302,7 +302,7 @@ export default function AdminOverview({
                         {emp.name}
                       </div>
                       <div className="font-mono text-xs text-neutral-500 dark:text-neutral-400 tabular-nums">
-                        {emp.employeeCode} · {emp.department}
+                        {emp.employeeCode} · {emp.designation}
                       </div>
                     </td>
                     <td className="py-3.5 px-4 font-mono text-xs text-neutral-700 dark:text-neutral-300 tabular-nums whitespace-nowrap">

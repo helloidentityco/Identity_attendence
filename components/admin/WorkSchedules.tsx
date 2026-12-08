@@ -36,7 +36,7 @@ export default function WorkSchedules() {
       (emp) =>
         emp.name.toLowerCase().includes(q) ||
         emp.employeeCode.toLowerCase().includes(q) ||
-        emp.department.toLowerCase().includes(q)
+        emp.designation.toLowerCase().includes(q)
     );
   }, [employees, searchQuery]);
 
@@ -53,8 +53,8 @@ export default function WorkSchedules() {
   };
 
   const saveSchedule = async (empId: string) => {
-    if (timeToMinutes(draftEnd) <= timeToMinutes(draftStart)) {
-      setValidationError('End time must be after start time.');
+    if (timeToMinutes(draftEnd) === timeToMinutes(draftStart)) {
+      setValidationError('End time must differ from start time.');
       return;
     }
     const res = await updateEmployeeSchedule(empId, {
@@ -90,7 +90,7 @@ export default function WorkSchedules() {
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Filter by employee or dept..."
+            placeholder="Filter by employee or designation..."
             className="w-full pl-9 pr-3 py-2 text-sm bg-white dark:bg-[#0A0A0A] border border-neutral-200 dark:border-[#2A2A2A] text-[#000000] dark:text-white placeholder:text-neutral-400 dark:placeholder:text-neutral-500 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0023BC]"
           />
         </div>
@@ -108,7 +108,7 @@ export default function WorkSchedules() {
             <thead>
               <tr className="border-b border-neutral-200 dark:border-[#222222] bg-neutral-50 dark:bg-[#141414] text-xs font-medium text-neutral-500 dark:text-neutral-400">
                 <th className="py-3 px-6">Employee</th>
-                <th className="py-3 px-4">Department</th>
+                <th className="py-3 px-4">Designation</th>
                 <th className="py-3 px-4">Status</th>
                 <th className="py-3 px-4">Start Time</th>
                 <th className="py-3 px-4">End Time</th>
@@ -138,11 +138,11 @@ export default function WorkSchedules() {
                         {emp.name}
                       </div>
                       <div className="font-mono text-xs text-neutral-500 dark:text-neutral-400 tabular-nums">
-                        {emp.employeeCode} · {emp.designation}
+                        {emp.employeeCode}
                       </div>
                     </td>
                     <td className="py-3.5 px-4 text-neutral-600 dark:text-neutral-300">
-                      {emp.department}
+                      {emp.designation}
                     </td>
                     <td className="py-3.5 px-4">
                       <EmployeeStatusLabel status={emp.status} />
