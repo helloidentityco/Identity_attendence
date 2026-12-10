@@ -1,5 +1,7 @@
 import {
   type AttendanceLogRecord,
+  type CompanyOffDayRecord,
+  type HalfDayRequestRecord,
   type LeaveRequestRecord,
   type PayrollRecord,
   type UserRecord,
@@ -7,8 +9,10 @@ import {
 import {
   AttendanceRecord,
   AttendanceStatus,
+  CompanyOffDay,
   CurrentUser,
   Employee,
+  HalfDayRequest,
   LeaveRequest,
   LeaveStatus,
   LeaveType,
@@ -166,10 +170,11 @@ export function computeHoursWorkedFromTimestamps(
 }
 
 /**
- * Applies post-shift / post-midnight minutes to cover check-in lateness first,
- * then credits any remaining extra minutes as overtime.
+ * Applies post-midnight (12:00 AM PKT+) minutes — or post-shiftEndAt if shift ends
+ * after midnight — to cover check-in lateness first, then credits remaining minutes as overtime.
  */
 export function computeLateOffsetAndOvertime(params: {
+  attendanceDate: string;
   lateMinutes: number;
   checkOutAt: Date;
   shiftEndAt: Date;
@@ -180,10 +185,17 @@ export function computeLateOffsetAndOvertime(params: {
   overtimeMinutes: number;
 } {
   const lateMins = Math.max(0, Math.floor(params.lateMinutes || 0));
+  const midnightBoundaryAt = toKarachiTimestamp(
+    addDaysToIsoDate(params.attendanceDate, 1),
+    '00:00'
+  );
+  const overtimeStartAt = new Date(
+    Math.max(midnightBoundaryAt.getTime(), params.shiftEndAt.getTime())
+  );
   const extraMinutes = Math.max(
     0,
     Math.floor(
-      (params.checkOutAt.getTime() - params.shiftEndAt.getTime()) / 60000
+      (params.checkOutAt.getTime() - overtimeStartAt.getTime()) / 60000
     )
   );
   const lateOffsetMinutes = Math.min(lateMins, extraMinutes);
@@ -237,7 +249,7 @@ export function expandLeaveDates(startDate: string, endDate: string): string[] {
     const iso = `${cursor.getUTCFullYear()}-${String(cursor.getUTCMonth() + 1).padStart(2, '0')}-${String(cursor.getUTCDate()).padStart(2, '0')}`;
     allDays.push(iso);
     const dow = cursor.getUTCDay();
-    if (dow !== 0 && dow !== 6) {
+    if (dow !== 0) {
       businessDays.push(iso);
     }
     cursor.setUTCDate(cursor.getUTCDate() + 1);
@@ -300,9 +312,12 @@ export function mapDbUserToEmployee(
 export type DbAttendanceStatus =
   | 'on_time'
   | 'late'
+  | 'covered'
   | 'absent'
   | 'paid_leave'
-  | 'unpaid_leave';
+  | 'unpaid_leave'
+  | 'paid_half_day'
+  | 'unpaid_half_day';
 
 export function mapDbAttendanceStatusToUi(
   status: DbAttendanceStatus
@@ -312,12 +327,18 @@ export function mapDbAttendanceStatusToUi(
       return 'On Time';
     case 'late':
       return 'Late';
+    case 'covered':
+      return 'Late Covered';
     case 'absent':
       return 'Absent';
     case 'paid_leave':
       return 'Paid Leave';
     case 'unpaid_leave':
       return 'Unpaid Leave';
+    case 'paid_half_day':
+      return 'Paid Half Day';
+    case 'unpaid_half_day':
+      return 'Unpaid Half Day';
   }
 }
 
@@ -329,15 +350,19 @@ export function mapUiAttendanceStatusToDb(
       return 'on_time';
     case 'Late':
       return 'late';
+    case 'Late Covered':
+      return 'covered';
     case 'Absent':
       return 'absent';
     case 'Paid Leave':
       return 'paid_leave';
     case 'Unpaid Leave':
       return 'unpaid_leave';
+    case 'Paid Half Day':
     case 'Half-Day':
-      // Schema enum supports on_time/late/absent/paid_leave/unpaid_leave
-      return 'late';
+      return 'paid_half_day';
+    case 'Unpaid Half Day':
+      return 'unpaid_half_day';
   }
 }
 
@@ -371,6 +396,7 @@ export function mapDbAttendanceToUi(row: AttendanceLogRecord): AttendanceRecord 
     isNextDayCheckout: Boolean(
       checkOutIsoDate && checkOutIsoDate > row.attendanceDate
     ),
+    isUnapprovedHalfDay: Boolean(row.isUnapprovedHalfDay),
     hoursWorked,
     notes: row.notes ?? undefined,
   };
@@ -384,7 +410,8 @@ export type DbLeaveType =
   | 'annual_leave'
   | 'sick_leave'
   | 'personal_leave'
-  | 'emergency_leave';
+  | 'emergency_leave'
+  | 'casual_leave';
 
 export function mapDbLeaveTypeToUi(leaveType: DbLeaveType): LeaveType {
   switch (leaveType) {
@@ -396,6 +423,8 @@ export function mapDbLeaveTypeToUi(leaveType: DbLeaveType): LeaveType {
       return 'Personal Leave';
     case 'emergency_leave':
       return 'Emergency Leave';
+    case 'casual_leave':
+      return 'Casual Leave';
   }
 }
 
@@ -409,6 +438,8 @@ export function mapUiLeaveTypeToDb(leaveType: LeaveType): DbLeaveType | null {
       return 'personal_leave';
     case 'Emergency Leave':
       return 'emergency_leave';
+    case 'Casual Leave':
+      return 'casual_leave';
     default:
       return null;
   }
@@ -434,6 +465,10 @@ export function parseLeaveTypeInput(raw: unknown): DbLeaveType | null {
     case 'emergency_leave':
     case 'emergency':
       return 'emergency_leave';
+    case 'casual leave':
+    case 'casual_leave':
+    case 'casual':
+      return 'casual_leave';
     default:
       return null;
   }
@@ -477,6 +512,33 @@ export function mapDbLeaveToUi(row: LeaveRequestRecord): LeaveRequest {
       timestampToKarachiIsoDate(row.createdAt) ?? getKarachiTodayIso(),
     reviewedAt: timestampToKarachiIsoDate(row.reviewedAt),
     reviewerNote: row.adminRemarks ?? undefined,
+  };
+}
+
+export function mapDbHalfDayToUi(row: HalfDayRequestRecord): HalfDayRequest {
+  return {
+    id: row.id,
+    employeeId: row.employeeId,
+    requestDate: row.requestDate,
+    startTime: row.startTime,
+    endTime: row.endTime,
+    reason: row.reason,
+    status: mapDbLeaveStatusToUi(row.status, row.payType),
+    payType: row.payType ?? null,
+    adminNote: row.adminNote ?? undefined,
+    submittedAt:
+      timestampToKarachiIsoDate(row.createdAt) ?? getKarachiTodayIso(),
+    reviewedAt: timestampToKarachiIsoDate(row.reviewedAt),
+  };
+}
+
+export function mapDbOffDayToUi(row: CompanyOffDayRecord): CompanyOffDay {
+  return {
+    id: row.id,
+    offDate: row.offDate,
+    type: row.type,
+    title: row.title,
+    createdAt: row.createdAt.toISOString(),
   };
 }
 

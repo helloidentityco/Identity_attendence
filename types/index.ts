@@ -5,7 +5,10 @@ export type EmployeeStatus = 'Active' | 'Inactive';
 export type AttendanceStatus =
   | 'On Time'
   | 'Late'
+  | 'Late Covered'
   | 'Half-Day'
+  | 'Paid Half Day'
+  | 'Unpaid Half Day'
   | 'Paid Leave'
   | 'Unpaid Leave'
   | 'Absent';
@@ -14,7 +17,8 @@ export type LeaveType =
   | 'Annual Leave'
   | 'Sick Leave'
   | 'Personal Leave'
-  | 'Emergency Leave';
+  | 'Emergency Leave'
+  | 'Casual Leave';
 
 export type LeaveStatus =
   | 'Pending'
@@ -73,6 +77,7 @@ export interface AttendanceRecord {
   effectiveLateMinutes?: number;
   overtimeMinutes?: number;
   isNextDayCheckout?: boolean;
+  isUnapprovedHalfDay?: boolean;
   hoursWorked: number;
   notes?: string;
 }
@@ -89,6 +94,45 @@ export interface LeaveRequest {
   submittedAt: string;
   reviewedAt?: string;
   reviewerNote?: string;
+}
+
+export type HalfDayRequestStatus = LeaveStatus;
+
+export interface HalfDayRequest {
+  id: string;
+  employeeId: string;
+  requestDate: string;
+  startTime: string;
+  endTime: string;
+  reason: string;
+  status: HalfDayRequestStatus;
+  payType?: 'paid' | 'unpaid' | null;
+  adminNote?: string;
+  submittedAt: string;
+  reviewedAt?: string;
+}
+
+export interface NewHalfDayRequestInput {
+  requestDate: string;
+  startTime: string;
+  endTime: string;
+  reason: string;
+}
+
+export type CompanyOffDayType = 'public_holiday' | 'saturday_off';
+
+export interface CompanyOffDay {
+  id: string;
+  offDate: string;
+  type: CompanyOffDayType;
+  title: string;
+  createdAt: string;
+}
+
+export interface NewCompanyOffDayInput {
+  offDate: string;
+  type: CompanyOffDayType;
+  title?: string;
 }
 
 export type CurrentUser =
@@ -135,7 +179,8 @@ export type AdminSection =
 export type EmployeeSection =
   | 'dashboard'
   | 'history'
-  | 'leave';
+  | 'leave'
+  | 'half-days';
 
 export interface LateMilestone {
   threshold: number;

@@ -15,10 +15,12 @@ import {
 } from '@/lib/timeUtils';
 import { AttendanceStatusLabel } from '@/components/StatusLabel';
 
-const STATUS_OPTIONS: ('All' | AttendanceStatus)[] = [
+const STATUS_OPTIONS: ('All' | AttendanceStatus | 'Half Day')[] = [
   'All',
   'On Time',
   'Late',
+  'Late Covered',
+  'Half Day',
   'Paid Leave',
   'Unpaid Leave',
   'Absent',
@@ -30,9 +32,9 @@ export default function MyAttendanceHistory() {
   const [selectedMonth, setSelectedMonth] = useState<string>(
     formatLocalMonth(new Date())
   );
-  const [statusFilter, setStatusFilter] = useState<'All' | AttendanceStatus>(
-    'All'
-  );
+  const [statusFilter, setStatusFilter] = useState<
+    'All' | AttendanceStatus | 'Half Day'
+  >('All');
 
   const personalRecords = useMemo(() => {
     if (!activeEmployee) return [];
@@ -53,7 +55,15 @@ export default function MyAttendanceHistory() {
       if (selectedMonth !== 'All' && !rec.date.startsWith(selectedMonth)) {
         return false;
       }
-      if (statusFilter !== 'All' && rec.status !== statusFilter) {
+      if (statusFilter === 'Half Day') {
+        if (
+          rec.status !== 'Paid Half Day' &&
+          rec.status !== 'Unpaid Half Day' &&
+          rec.status !== 'Half-Day'
+        ) {
+          return false;
+        }
+      } else if (statusFilter !== 'All' && rec.status !== statusFilter) {
         return false;
       }
       return true;
@@ -68,7 +78,7 @@ export default function MyAttendanceHistory() {
     let leaveOrAbsent = 0;
 
     filteredRecords.forEach((r) => {
-      if (r.status === 'On Time') onTime++;
+      if (r.status === 'On Time' || r.status === 'Late Covered') onTime++;
       else if (r.status === 'Late') {
         late++;
         totalLateMins +=
@@ -227,9 +237,25 @@ export default function MyAttendanceHistory() {
                             {rec.leaveType}
                           </div>
                         )}
+                      {rec.isUnapprovedHalfDay && (
+                        <div className="text-[11px] font-medium text-amber-700 dark:text-amber-400 mt-1">
+                          Unapproved
+                        </div>
+                      )}
                     </td>
                     <td className="py-3 px-4 font-mono text-xs tabular-nums whitespace-nowrap">
                       {(() => {
+                        const isHalfDay =
+                          rec.status === 'Paid Half Day' ||
+                          rec.status === 'Unpaid Half Day' ||
+                          rec.status === 'Half-Day';
+                        if (isHalfDay) {
+                          return (
+                            <span className="text-neutral-400 dark:text-neutral-600">
+                              —
+                            </span>
+                          );
+                        }
                         const effLate =
                           rec.effectiveLateMinutes ??
                           Math.max(

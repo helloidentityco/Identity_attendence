@@ -19,9 +19,12 @@ export const dynamic = 'force-dynamic';
 const ALLOWED_STATUSES: AttendanceStatus[] = [
   'On Time',
   'Late',
+  'Late Covered',
   'Absent',
   'Paid Leave',
   'Unpaid Leave',
+  'Paid Half Day',
+  'Unpaid Half Day',
 ];
 
 export async function PATCH(
@@ -70,9 +73,14 @@ export async function PATCH(
       let resolvedUiStatus: AttendanceStatus | null = null;
       if (rawStatus === 'Present' || rawStatus === 'On Time') {
         resolvedUiStatus = 'On Time';
+      } else if (rawStatus === 'Covered' || rawStatus === 'Late Covered') {
+        resolvedUiStatus = 'Late Covered';
       } else if (rawStatus === 'Leave') {
         resolvedUiStatus =
           body.payType === 'unpaid' ? 'Unpaid Leave' : 'Paid Leave';
+      } else if (rawStatus === 'Half Day' || rawStatus === 'Half-Day') {
+        resolvedUiStatus =
+          body.payType === 'unpaid' ? 'Unpaid Half Day' : 'Paid Half Day';
       } else if (ALLOWED_STATUSES.includes(rawStatus as AttendanceStatus)) {
         resolvedUiStatus = rawStatus as AttendanceStatus;
       }
@@ -163,41 +171,64 @@ export async function PATCH(
         );
       }
 
-      const { shiftStartAt, shiftEndAt } = resolveShiftWindow(
-        existing.attendanceDate,
-        existing.scheduledStart,
-        existing.scheduledEnd
-      );
+      const isHalfDayDb =
+        nextDbStatus === 'paid_half_day' || nextDbStatus === 'unpaid_half_day';
 
-      if (nextDbStatus === 'late') {
+      if (isHalfDayDb) {
+        if (!nextCheckInAt || !nextCheckOutAt) {
+          return jsonNoStore(
+            { error: 'Half Day requires both From and To times.' },
+            400
+          );
+        }
+        if (nextCheckOutAt.getTime() === nextCheckInAt.getTime()) {
+          return jsonNoStore(
+            { error: 'Half Day To time must differ from From time.' },
+            400
+          );
+        }
+        nextLateMinutes = 0;
+        nextLateOffsetMinutes = 0;
+        nextOvertimeMinutes = 0;
+      } else {
+        const { shiftStartAt, shiftEndAt } = resolveShiftWindow(
+          existing.attendanceDate,
+          existing.scheduledStart,
+          existing.scheduledEnd
+        );
+
         if (nextCheckInAt) {
           nextLateMinutes = Math.max(
             0,
-            Math.floor((nextCheckInAt.getTime() - shiftStartAt.getTime()) / 60000)
+            Math.floor(
+              (nextCheckInAt.getTime() - shiftStartAt.getTime()) / 60000
+            )
           );
+          nextDbStatus = nextLateMinutes > 0 ? 'late' : 'on_time';
+        } else {
+          nextLateMinutes = 0;
         }
-      } else {
-        nextLateMinutes = 0;
-      }
 
-      if (nextCheckOutAt) {
-        const calc = computeLateOffsetAndOvertime({
-          lateMinutes: nextLateMinutes,
-          checkOutAt: nextCheckOutAt,
-          shiftEndAt,
-        });
-        nextLateOffsetMinutes = calc.lateOffsetMinutes;
-        nextOvertimeMinutes = calc.overtimeMinutes;
-        if (
-          nextDbStatus === 'late' &&
-          nextLateMinutes > 0 &&
-          calc.effectiveLateMinutes === 0
-        ) {
-          nextDbStatus = 'on_time';
+        if (nextCheckOutAt) {
+          const calc = computeLateOffsetAndOvertime({
+            attendanceDate: existing.attendanceDate,
+            lateMinutes: nextLateMinutes,
+            checkOutAt: nextCheckOutAt,
+            shiftEndAt,
+          });
+          nextLateOffsetMinutes = calc.lateOffsetMinutes;
+          nextOvertimeMinutes = calc.overtimeMinutes;
+          if (
+            nextDbStatus === 'late' &&
+            nextLateMinutes > 0 &&
+            calc.effectiveLateMinutes === 0
+          ) {
+            nextDbStatus = 'covered';
+          }
+        } else {
+          nextLateOffsetMinutes = 0;
+          nextOvertimeMinutes = 0;
         }
-      } else {
-        nextLateOffsetMinutes = 0;
-        nextOvertimeMinutes = 0;
       }
     }
 
@@ -219,6 +250,7 @@ export async function PATCH(
       .set({
         status: nextDbStatus,
         leaveType: nextLeaveType,
+        isUnapprovedHalfDay: false,
         checkInAt: nextCheckInAt,
         checkOutAt: nextCheckOutAt,
         lateMinutes: nextLateMinutes,

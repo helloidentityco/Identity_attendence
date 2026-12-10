@@ -7,6 +7,7 @@ import {
   ClipboardCheck,
   RotateCcw,
   SlidersHorizontal,
+  Trash2,
   UserCheck,
   UserX,
 } from 'lucide-react';
@@ -26,31 +27,45 @@ import {
 import { AttendanceStatusLabel } from '@/components/StatusLabel';
 import ManualAttendanceModal from '@/components/admin/ManualAttendanceModal';
 
-const STATUS_FILTERS: ('All' | AttendanceStatus)[] = [
+const STATUS_FILTERS: ('All' | AttendanceStatus | 'Half Day')[] = [
   'All',
   'On Time',
   'Late',
+  'Late Covered',
+  'Half Day',
   'Paid Leave',
   'Unpaid Leave',
   'Absent',
 ];
 
 export default function AdminAttendanceLog() {
-  const { employees, attendanceRecords, markManualAttendance } = useApp();
+  const {
+    employees,
+    attendanceRecords,
+    markManualAttendance,
+    deleteAttendanceLog,
+  } = useApp();
 
   const [selectedMonth, setSelectedMonth] = useState<string>(
     formatLocalMonth(new Date())
   );
   const [selectedDate, setSelectedDate] = useState<string>('');
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<string>('All');
-  const [statusFilter, setStatusFilter] = useState<'All' | AttendanceStatus>(
-    'All'
-  );
+  const [statusFilter, setStatusFilter] = useState<
+    'All' | AttendanceStatus | 'Half Day'
+  >('All');
   const [modalTarget, setModalTarget] = useState<{
     employeeId?: string;
     date?: string;
-    status?: 'On Time' | 'Absent' | 'Paid Leave' | 'Unpaid Leave';
+    status?: AttendanceStatus;
   } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{
+    id: string;
+    employeeName: string;
+    date: string;
+  } | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
   const [feedbackMsg, setFeedbackMsg] = useState('');
 
   const showFeedback = (msg: string) => {
@@ -86,7 +101,15 @@ export default function AdminAttendanceLog() {
         ) {
           return false;
         }
-        if (statusFilter !== 'All' && rec.status !== statusFilter) {
+        if (statusFilter === 'Half Day') {
+          if (
+            rec.status !== 'Paid Half Day' &&
+            rec.status !== 'Unpaid Half Day' &&
+            rec.status !== 'Half-Day'
+          ) {
+            return false;
+          }
+        } else if (statusFilter !== 'All' && rec.status !== statusFilter) {
           return false;
         }
         return true;
@@ -115,7 +138,7 @@ export default function AdminAttendanceLog() {
     let leave = 0;
 
     filteredRecords.forEach((rec) => {
-      if (rec.status === 'On Time') onTime++;
+      if (rec.status === 'On Time' || rec.status === 'Late Covered') onTime++;
       else if (rec.status === 'Late') {
         late++;
         totalLateMinutes +=
@@ -420,9 +443,25 @@ export default function AdminAttendanceLog() {
                               {rec.leaveType}
                             </div>
                           )}
+                        {rec.isUnapprovedHalfDay && (
+                          <div className="text-[11px] font-medium text-amber-700 dark:text-amber-400 mt-1">
+                            Unapproved
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 px-4 font-mono text-xs tabular-nums whitespace-nowrap">
                         {(() => {
+                          const isHalfDay =
+                            rec.status === 'Paid Half Day' ||
+                            rec.status === 'Unpaid Half Day' ||
+                            rec.status === 'Half-Day';
+                          if (isHalfDay) {
+                            return (
+                              <div className="text-neutral-600 dark:text-neutral-300">
+                                {formatHoursDuration(rec.hoursWorked)}
+                              </div>
+                            );
+                          }
                           const effLate =
                             rec.effectiveLateMinutes ??
                             Math.max(
@@ -503,13 +542,7 @@ export default function AdminAttendanceLog() {
                               setModalTarget({
                                 employeeId: rec.employeeId,
                                 date: rec.date,
-                                status:
-                                  rec.status === 'Absent'
-                                    ? 'Absent'
-                                    : rec.status === 'Paid Leave' ||
-                                        rec.status === 'Unpaid Leave'
-                                      ? rec.status
-                                      : 'On Time',
+                                status: rec.status,
                               })
                             }
                             title={`Edit attendance for ${emp?.name ?? 'employee'} on ${rec.date}`}
@@ -517,6 +550,22 @@ export default function AdminAttendanceLog() {
                             className="p-1.5 text-neutral-500 dark:text-neutral-400 bg-white dark:bg-[#141414] border border-neutral-200 dark:border-[#2A2A2A] rounded-lg hover:text-[#0023BC] dark:hover:text-[#B8F00F] hover:bg-neutral-50 dark:hover:bg-[#1E1E1E] transition-colors"
                           >
                             <SlidersHorizontal className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDeleteError('');
+                              setDeleteTarget({
+                                id: rec.id,
+                                employeeName: emp?.name ?? 'Employee',
+                                date: rec.date,
+                              });
+                            }}
+                            title={`Delete attendance for ${emp?.name ?? 'employee'} on ${rec.date}`}
+                            aria-label={`Delete attendance for ${emp?.name ?? 'employee'} on ${rec.date}`}
+                            className="p-1.5 text-rose-600 dark:text-rose-400 bg-white dark:bg-[#141414] border border-neutral-200 dark:border-[#2A2A2A] rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
                           </button>
                         </div>
                       </td>
@@ -537,6 +586,72 @@ export default function AdminAttendanceLog() {
           onClose={() => setModalTarget(null)}
           onSaved={showFeedback}
         />
+      )}
+
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md bg-white dark:bg-[#141414] border border-neutral-200 dark:border-[#2A2A2A] rounded-2xl shadow-xl p-6 space-y-4">
+            <div>
+              <h3 className="text-base font-semibold text-[#000000] dark:text-white">
+                Delete Attendance Record
+              </h3>
+              <p className="text-sm text-neutral-500 dark:text-neutral-400 mt-1">
+                Remove attendance for{' '}
+                <span className="font-medium text-[#000000] dark:text-white">
+                  {deleteTarget.employeeName}
+                </span>{' '}
+                on{' '}
+                <span className="font-mono text-[#000000] dark:text-white">
+                  {formatDisplayDate(deleteTarget.date)}
+                </span>
+                ? This action cannot be undone.
+              </p>
+            </div>
+            {deleteError && (
+              <div className="p-3 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 rounded-lg text-xs text-rose-700 dark:text-rose-400">
+                {deleteError}
+              </div>
+            )}
+            <div className="flex items-center justify-end gap-3 pt-2">
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={() => {
+                  setDeleteError('');
+                  setDeleteTarget(null);
+                }}
+                className="px-4 py-2 text-sm font-medium text-neutral-700 dark:text-neutral-300 bg-white dark:bg-[#141414] border border-neutral-200 dark:border-[#2A2A2A] rounded-lg hover:bg-neutral-50 dark:hover:bg-[#1E1E1E] disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={async () => {
+                  setDeleteError('');
+                  setIsDeleting(true);
+                  try {
+                    const res = await deleteAttendanceLog(deleteTarget.id);
+                    if (!res.ok) {
+                      setDeleteError(
+                        res.error || 'Failed to delete attendance log.'
+                      );
+                      return;
+                    }
+                    const label = `${deleteTarget.employeeName} (${formatDisplayDate(deleteTarget.date)})`;
+                    setDeleteTarget(null);
+                    showFeedback(`Deleted attendance record for ${label}.`);
+                  } finally {
+                    setIsDeleting(false);
+                  }
+                }}
+                className="px-4 py-2 text-sm font-semibold text-white bg-rose-600 rounded-lg hover:bg-rose-700 disabled:opacity-50"
+              >
+                {isDeleting ? 'Deleting...' : 'Confirm Delete'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

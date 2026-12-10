@@ -1,0 +1,1 @@
+ALTER TABLE "attendance_logs" ADD COLUMN "is_unapproved_half_day" boolean DEFAULT false NOT NULL;

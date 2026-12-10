@@ -2,6 +2,7 @@ import { and, eq } from 'drizzle-orm';
 import {
   attendanceLogs,
   db,
+  halfDayRequests,
   users,
   type AttendanceLogRecord,
   type QrAttendanceAction,
@@ -25,7 +26,8 @@ const CROSS_MIDNIGHT_OPEN_SHIFT_MAX_MS = 20 * 3_600_000;
 export type TodayAttendanceActionState =
   | QrAttendanceAction
   | 'already_completed'
-  | 'on_leave';
+  | 'on_leave'
+  | 'on_half_day';
 
 export type AttendanceMutationResult =
   | {
@@ -100,23 +102,45 @@ export async function getEmployeeTodayAttendanceAction(
 ): Promise<TodayAttendanceActionState> {
   const today = getKarachiTodayIso(now);
 
-  const [existingToday] = await db
-    .select()
-    .from(attendanceLogs)
-    .where(
-      and(
-        eq(attendanceLogs.employeeId, employeeId),
-        eq(attendanceLogs.attendanceDate, today)
+  const [[existingToday], [approvedHalfDayToday]] = await Promise.all([
+    db
+      .select()
+      .from(attendanceLogs)
+      .where(
+        and(
+          eq(attendanceLogs.employeeId, employeeId),
+          eq(attendanceLogs.attendanceDate, today)
+        )
       )
-    )
-    .limit(1);
+      .limit(1),
+    db
+      .select({ id: halfDayRequests.id })
+      .from(halfDayRequests)
+      .where(
+        and(
+          eq(halfDayRequests.employeeId, employeeId),
+          eq(halfDayRequests.requestDate, today),
+          eq(halfDayRequests.status, 'approved')
+        )
+      )
+      .limit(1),
+  ]);
+
+  if (
+    approvedHalfDayToday ||
+    existingToday?.status === 'paid_half_day' ||
+    existingToday?.status === 'unpaid_half_day'
+  ) {
+    return 'on_half_day';
+  }
 
   if (existingToday) {
     if (
-      existingToday.status === 'paid_leave' ||
-      existingToday.status === 'unpaid_leave'
+      (existingToday.status === 'paid_leave' ||
+        existingToday.status === 'unpaid_leave') &&
+      !existingToday.checkInAt
     ) {
-      return 'on_leave';
+      return 'check_in';
     }
 
     if (existingToday.checkInAt && !existingToday.checkOutAt) {
@@ -221,19 +245,13 @@ export async function performCheckIn(params: {
           'You have already checked in for this working day. Duplicate check-ins are not permitted.',
       };
     }
-    if (
+
+    const canOverrideWithoutCheckIn =
       existing.status === 'paid_leave' ||
-      existing.status === 'unpaid_leave'
-    ) {
-      return {
-        ok: false,
-        status: 409,
-        code: 'ON_APPROVED_LEAVE',
-        error:
-          'Cannot check in on an approved leave day. Contact HR Administration if this needs adjustment.',
-      };
-    }
-    if (params.actorRole === 'employee') {
+      existing.status === 'unpaid_leave' ||
+      existing.status === 'absent';
+
+    if (params.actorRole === 'employee' && !canOverrideWithoutCheckIn) {
       return {
         ok: false,
         status: 409,
@@ -258,6 +276,30 @@ export async function performCheckIn(params: {
   const lateMinutes = isLate ? diffMins : 0;
   const dbStatus = isLate ? 'late' : 'on_time';
 
+  const isLeaveOverride = Boolean(
+    existing &&
+      (existing.status === 'paid_leave' || existing.status === 'unpaid_leave')
+  );
+  const [attY, attM, attD] = attendanceDate.split('-').map(Number);
+  const isSunday =
+    Boolean(attY && attM && attD) &&
+    new Date(Date.UTC(attY, attM - 1, attD)).getUTCDay() === 0;
+
+  const customNote =
+    typeof params.notes === 'string' && params.notes.trim()
+      ? params.notes.trim()
+      : null;
+
+  const resolvedNotes = isLeaveOverride
+    ? customNote
+      ? `Worked on approved leave day (${customNote})`
+      : 'Worked on approved leave day'
+    : isSunday
+      ? customNote
+        ? `Worked on Sunday (${customNote})`
+        : 'Worked on Sunday'
+      : customNote;
+
   if (existing) {
     const [updated] = await db
       .update(attendanceLogs)
@@ -270,10 +312,11 @@ export async function performCheckIn(params: {
         lateMinutes,
         lateOffsetMinutes: 0,
         overtimeMinutes: 0,
-        markedBy: 'admin',
+        markedBy: params.actorRole === 'admin' ? 'admin' : 'self',
         markedByUserId: params.actorId,
         leaveRequestId: null,
         leaveType: null,
+        notes: resolvedNotes,
         updatedAt: now,
       })
       .where(eq(attendanceLogs.id, existing.id))
@@ -303,7 +346,7 @@ export async function performCheckIn(params: {
         markedBy: params.actorRole === 'admin' ? 'admin' : 'self',
         markedByUserId: params.actorId,
         leaveRequestId: null,
-        notes: params.notes ?? null,
+        notes: resolvedNotes,
         updatedAt: now,
       })
       .returning();
@@ -456,17 +499,18 @@ export async function performCheckOut(params: {
 
   const { lateOffsetMinutes, effectiveLateMinutes, overtimeMinutes } =
     computeLateOffsetAndOvertime({
+      attendanceDate: existing.attendanceDate,
       lateMinutes: existing.lateMinutes ?? 0,
       checkOutAt,
       shiftEndAt,
     });
 
-  // Mark lateness as compensated ('on_time') if extra post-shift work covers 100% of lateMinutes
+  // Mark lateness as 'covered' if post-midnight overtime covers 100% of lateMinutes
   const nextStatus =
     existing.status === 'late' &&
     (existing.lateMinutes ?? 0) > 0 &&
     effectiveLateMinutes === 0
-      ? 'on_time'
+      ? 'covered'
       : existing.status;
 
   const nextNotes =

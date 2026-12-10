@@ -7,6 +7,7 @@ import {
   CalendarDays,
   ClipboardList,
   Clock,
+  Clock3,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -57,10 +58,18 @@ const EMPLOYEE_NAV: {
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { id: 'history', label: 'My Attendance', icon: Clock },
   { id: 'leave', label: 'My Leave Requests', icon: CalendarDays },
+  { id: 'half-days', label: 'Half Day Requests', icon: Clock3 },
 ];
 
 export default function PortalShell(props: PortalShellProps) {
-  const { currentUser, activeEmployee, adminEmail, logout } = useApp();
+  const {
+    currentUser,
+    activeEmployee,
+    adminEmail,
+    leaveRequests,
+    halfDayRequests,
+    logout,
+  } = useApp();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -70,6 +79,12 @@ export default function PortalShell(props: PortalShellProps) {
   }
 
   const isAdmin = props.mode === 'admin';
+  const adminPendingLeavesTotal =
+    leaveRequests.filter((r) => r.status === 'Pending').length +
+    halfDayRequests.filter((r) => r.status === 'Pending').length;
+  const employeePendingHalfDays = halfDayRequests.filter(
+    (r) => r.status === 'Pending'
+  ).length;
 
   const currentTitle =
     props.mode === 'admin'
@@ -120,7 +135,18 @@ export default function PortalShell(props: PortalShellProps) {
                           active ? 'text-[#B8F00F]' : ''
                         }`}
                       />
-                      <span>{item.label}</span>
+                      <span className="flex-1 text-left">{item.label}</span>
+                      {item.id === 'leaves' && adminPendingLeavesTotal > 0 && (
+                        <span
+                          className={`px-1.5 py-0.5 text-[10px] font-bold rounded-full tabular-nums ${
+                            active
+                              ? 'bg-white/20 text-white'
+                              : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                          }`}
+                        >
+                          {adminPendingLeavesTotal}
+                        </span>
+                      )}
                     </button>
                   );
                 })
@@ -146,7 +172,19 @@ export default function PortalShell(props: PortalShellProps) {
                           active ? 'text-[#B8F00F]' : ''
                         }`}
                       />
-                      <span>{item.label}</span>
+                      <span className="flex-1 text-left">{item.label}</span>
+                      {item.id === 'half-days' &&
+                        employeePendingHalfDays > 0 && (
+                          <span
+                            className={`px-1.5 py-0.5 text-[10px] font-bold rounded-full tabular-nums ${
+                              active
+                                ? 'bg-white/20 text-white'
+                                : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                            }`}
+                          >
+                            {employeePendingHalfDays}
+                          </span>
+                        )}
                     </button>
                   );
                 })}

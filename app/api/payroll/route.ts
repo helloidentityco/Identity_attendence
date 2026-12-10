@@ -1,6 +1,7 @@
 import { desc, eq } from 'drizzle-orm';
 import {
   attendanceLogs,
+  companyOffDays,
   db,
   leaveRequests,
   payrollRecords,
@@ -26,6 +27,7 @@ import {
   roundMoney,
 } from '@/lib/payrollEngine';
 import { jsonNoStore, requireAdmin } from '@/lib/serverSession';
+import { ensureAutoAbsentUpToDate } from '@/lib/autoAbsentService';
 
 export const dynamic = 'force-dynamic';
 
@@ -41,6 +43,8 @@ export async function GET(request: Request) {
   try {
     const auth = await requireAdmin(request);
     if (auth.response) return auth.response;
+
+    await ensureAutoAbsentUpToDate();
 
     const url = new URL(request.url);
     const monthParam = url.searchParams.get('month')?.trim();
@@ -128,16 +132,29 @@ export async function POST(request: Request) {
         ? body.adjustmentsByKey
         : {};
 
-    const [employeeRows, attendanceRows, leaveRows, existingPayrollRows] =
-      await Promise.all([
-        db.select().from(users).where(eq(users.role, 'employee')),
-        db.select().from(attendanceLogs),
-        db.select().from(leaveRequests),
-        db
-          .select()
-          .from(payrollRecords)
-          .where(eq(payrollRecords.payrollMonth, month)),
-      ]);
+    const [
+      employeeRows,
+      attendanceRows,
+      leaveRows,
+      existingPayrollRows,
+      offDayRows,
+    ] = await Promise.all([
+      db.select().from(users).where(eq(users.role, 'employee')),
+      db.select().from(attendanceLogs),
+      db.select().from(leaveRequests),
+      db
+        .select()
+        .from(payrollRecords)
+        .where(eq(payrollRecords.payrollMonth, month)),
+      db.select({ offDate: companyOffDays.offDate }).from(companyOffDays),
+    ]);
+
+    const mergedSettings: PayrollSettings = {
+      ...settings,
+      holidays: Array.from(
+        new Set([...settings.holidays, ...offDayRows.map((o) => o.offDate)])
+      ),
+    };
 
     const employeesUi = employeeRows.map((r) => mapDbUserToEmployee(r, true));
     const attendanceUi = attendanceRows.map(mapDbAttendanceToUi);
@@ -166,7 +183,7 @@ export async function POST(request: Request) {
       month,
       attendanceRecords: attendanceUi,
       leaveRequests: leavesUi,
-      settings,
+      settings: mergedSettings,
       adjustmentsByKey,
       slipStatuses: existingStatusBySlipId,
       generatedAt,

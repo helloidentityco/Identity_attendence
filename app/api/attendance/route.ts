@@ -16,6 +16,7 @@ import {
   type DbLeaveType,
 } from '@/lib/dbMappers';
 import { performCheckIn, performCheckOut } from '@/lib/attendanceService';
+import { ensureAutoAbsentUpToDate } from '@/lib/autoAbsentService';
 import { jsonNoStore, requireSession } from '@/lib/serverSession';
 import { AttendanceStatus } from '@/types';
 
@@ -26,6 +27,8 @@ export async function GET(request: Request) {
     const auth = await requireSession(request);
     if (auth.response) return auth.response;
     const sessionUser = auth.user;
+
+    await ensureAutoAbsentUpToDate();
 
     const url = new URL(request.url);
     const monthParam = url.searchParams.get('month')?.trim();
@@ -231,11 +234,16 @@ export async function POST(request: Request) {
       uiStatus = 'On Time';
     } else if (rawStatus === 'Leave') {
       uiStatus = body.payType === 'unpaid' ? 'Unpaid Leave' : 'Paid Leave';
+    } else if (rawStatus === 'Half Day' || rawStatus === 'Half-Day') {
+      uiStatus =
+        body.payType === 'unpaid' ? 'Unpaid Half Day' : 'Paid Half Day';
     } else if (
       rawStatus === 'Late' ||
       rawStatus === 'Absent' ||
       rawStatus === 'Paid Leave' ||
-      rawStatus === 'Unpaid Leave'
+      rawStatus === 'Unpaid Leave' ||
+      rawStatus === 'Paid Half Day' ||
+      rawStatus === 'Unpaid Half Day'
     ) {
       uiStatus = rawStatus;
     }
@@ -298,6 +306,9 @@ export async function POST(request: Request) {
           : '';
     const cleanNotes = rawNoteInput.trim() ? rawNoteInput.trim() : null;
 
+    const isHalfDayStatus =
+      uiStatus === 'Paid Half Day' || uiStatus === 'Unpaid Half Day';
+
     let checkInAt: Date | null = null;
     let checkOutAt: Date | null = null;
     let lateMinutes = 0;
@@ -305,7 +316,34 @@ export async function POST(request: Request) {
     let overtimeMinutes = 0;
     let dbStatus = mapUiAttendanceStatusToDb(uiStatus);
 
-    if (uiStatus === 'On Time' || uiStatus === 'Late') {
+    if (isHalfDayStatus) {
+      const fromStr =
+        typeof body.checkInTime === 'string' ? body.checkInTime.trim() : '';
+      const toStr =
+        typeof body.checkOutTime === 'string' ? body.checkOutTime.trim() : '';
+
+      if (!isValidHHMM(fromStr) || !isValidHHMM(toStr)) {
+        return jsonNoStore(
+          {
+            error:
+              'Half Day requires valid From and To times in 24-hour HH:mm format.',
+          },
+          400
+        );
+      }
+      if (fromStr === toStr) {
+        return jsonNoStore(
+          { error: 'Half Day To time must differ from From time.' },
+          400
+        );
+      }
+
+      checkInAt = toKarachiTimestamp(date, fromStr);
+      checkOutAt = resolveCheckoutTimestamp(date, checkInAt, toStr);
+      lateMinutes = 0;
+      lateOffsetMinutes = 0;
+      overtimeMinutes = 0;
+    } else if (uiStatus === 'On Time' || uiStatus === 'Late') {
       const checkInStr =
         typeof body.checkInTime === 'string' &&
         isValidHHMM(body.checkInTime.trim())
@@ -315,7 +353,7 @@ export async function POST(request: Request) {
         typeof body.checkOutTime === 'string' &&
         isValidHHMM(body.checkOutTime.trim())
           ? body.checkOutTime.trim()
-          : body.checkOutTime === null
+          : body.checkOutTime === null || body.checkOutTime === ''
             ? null
             : scheduledEnd;
 
@@ -330,15 +368,16 @@ export async function POST(request: Request) {
         scheduledEnd
       );
 
-      if (uiStatus === 'Late') {
-        lateMinutes = Math.max(
-          0,
-          Math.floor((checkInAt.getTime() - shiftStartAt.getTime()) / 60000)
-        );
-      }
+      // Evaluate lateness strictly from checkInAt vs shiftStartAt (never force on_time for late times)
+      lateMinutes = Math.max(
+        0,
+        Math.floor((checkInAt.getTime() - shiftStartAt.getTime()) / 60000)
+      );
+      dbStatus = lateMinutes > 0 ? 'late' : 'on_time';
 
       if (checkOutAt) {
         const calc = computeLateOffsetAndOvertime({
+          attendanceDate: date,
           lateMinutes,
           checkOutAt,
           shiftEndAt,
@@ -350,7 +389,7 @@ export async function POST(request: Request) {
           lateMinutes > 0 &&
           calc.effectiveLateMinutes === 0
         ) {
-          dbStatus = 'on_time';
+          dbStatus = 'covered';
         }
       }
     }
@@ -358,11 +397,19 @@ export async function POST(request: Request) {
     const defaultNote =
       uiStatus === 'Absent'
         ? 'Marked Absent by Admin'
-        : uiStatus === 'On Time'
-          ? 'Marked Present by Admin'
-          : isLeaveStatus && parsedLeaveType
-            ? `${mapDbLeaveTypeToUi(parsedLeaveType)} (${uiStatus})`
-            : null;
+        : uiStatus === 'Paid Half Day'
+          ? 'Marked Paid Half Day by Admin'
+          : uiStatus === 'Unpaid Half Day'
+            ? 'Marked Unpaid Half Day by Admin'
+            : uiStatus === 'On Time' || uiStatus === 'Late'
+              ? dbStatus === 'covered'
+                ? 'Marked Late Covered by Admin'
+                : dbStatus === 'late'
+                  ? 'Marked Late by Admin'
+                  : 'Marked Present by Admin'
+              : isLeaveStatus && parsedLeaveType
+                ? `${mapDbLeaveTypeToUi(parsedLeaveType)} (${uiStatus})`
+                : null;
 
     const now = new Date();
     const [saved] = await db
@@ -382,6 +429,7 @@ export async function POST(request: Request) {
         markedByUserId: actor.id,
         leaveRequestId: null,
         leaveType: isLeaveStatus ? parsedLeaveType : null,
+        isUnapprovedHalfDay: false,
         notes: cleanNotes ?? defaultNote,
         updatedAt: now,
       })
@@ -400,6 +448,7 @@ export async function POST(request: Request) {
           markedByUserId: actor.id,
           leaveRequestId: null,
           leaveType: isLeaveStatus ? parsedLeaveType : null,
+          isUnapprovedHalfDay: false,
           notes: cleanNotes ?? defaultNote,
           updatedAt: now,
         },

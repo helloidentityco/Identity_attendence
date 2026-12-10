@@ -25,9 +25,12 @@ export const userRoleEnum = pgEnum('user_role', ['admin', 'employee']);
 export const attendanceStatusEnum = pgEnum('attendance_status', [
   'on_time',
   'late',
+  'covered',
   'absent',
   'paid_leave',
   'unpaid_leave',
+  'paid_half_day',
+  'unpaid_half_day',
 ]);
 
 export const attendanceMarkedByEnum = pgEnum('attendance_marked_by', [
@@ -41,6 +44,12 @@ export const leaveTypeEnum = pgEnum('leave_type', [
   'sick_leave',
   'personal_leave',
   'emergency_leave',
+  'casual_leave',
+]);
+
+export const companyOffDayTypeEnum = pgEnum('company_off_day_type', [
+  'public_holiday',
+  'saturday_off',
 ]);
 
 export const leaveStatusEnum = pgEnum('leave_status', [
@@ -208,6 +217,9 @@ export const attendanceLogs = pgTable(
       { onDelete: 'set null' }
     ),
     leaveType: leaveTypeEnum('leave_type'),
+    isUnapprovedHalfDay: boolean('is_unapproved_half_day')
+      .notNull()
+      .default(false),
     notes: text('notes'),
     createdAt: timestamp('created_at', { withTimezone: true })
       .defaultNow()
@@ -395,6 +407,98 @@ export const designations = pgTable('designations', {
 });
 
 // ---------------------------------------------------------------------------
+// 7. Half-Day Requests (Employee self-service + Admin Paid/Unpaid approval)
+// ---------------------------------------------------------------------------
+
+export const halfDayRequests = pgTable(
+  'half_day_requests',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    employeeId: uuid('employee_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    /** Calendar date YYYY-MM-DD in Asia/Karachi */
+    requestDate: date('request_date', { mode: 'string' }).notNull(),
+    /** 24-hour HH:mm */
+    startTime: varchar('start_time', { length: 5 }).notNull(),
+    /** 24-hour HH:mm */
+    endTime: varchar('end_time', { length: 5 }).notNull(),
+    reason: text('reason').notNull(),
+    status: leaveStatusEnum('status').notNull().default('pending'),
+    /** Set when approved ('paid' | 'unpaid'); null while pending or rejected */
+    payType: leavePayTypeEnum('pay_type'),
+    adminNote: text('admin_note'),
+    reviewedBy: uuid('reviewed_by').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    reviewedAt: timestamp('reviewed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index('half_day_employee_date_idx').on(table.employeeId, table.requestDate),
+    index('half_day_status_idx').on(table.status),
+    check(
+      'half_day_start_time_format',
+      sql`${table.startTime} ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$'`
+    ),
+    check(
+      'half_day_end_time_format',
+      sql`${table.endTime} ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$'`
+    ),
+    check('half_day_times_differ', sql`${table.startTime} <> ${table.endTime}`),
+    check(
+      'half_day_approved_requires_pay_type',
+      sql`(${table.status} <> 'approved' OR ${table.payType} IS NOT NULL)`
+    ),
+  ]
+);
+
+// ---------------------------------------------------------------------------
+// 8. Auto-Absent Daily Execution Log (Once-per-date guard)
+// ---------------------------------------------------------------------------
+
+export const autoAbsentRuns = pgTable('auto_absent_runs', {
+  /** Calendar date YYYY-MM-DD in Asia/Karachi */
+  runDate: date('run_date', { mode: 'string' }).primaryKey(),
+  markedCount: integer('marked_count').notNull().default(0),
+  skippedCount: integer('skipped_count').notNull().default(0),
+  /** 'cron' | 'catchup' | 'manual_admin' */
+  triggerSource: text('trigger_source').notNull().default('cron'),
+  processedAt: timestamp('processed_at', { withTimezone: true })
+    .defaultNow()
+    .notNull(),
+});
+
+// ---------------------------------------------------------------------------
+// 9. Company Off-Days (Public Holidays & Admin Saturday Off-Days)
+// ---------------------------------------------------------------------------
+
+export const companyOffDays = pgTable(
+  'company_off_days',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    /** Calendar date YYYY-MM-DD in Asia/Karachi */
+    offDate: date('off_date', { mode: 'string' }).notNull().unique(),
+    type: companyOffDayTypeEnum('type').notNull(),
+    title: text('title').notNull(),
+    createdBy: uuid('created_by').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index('company_off_days_type_date_idx').on(table.type, table.offDate),
+  ]
+);
+
+// ---------------------------------------------------------------------------
 // Drizzle Relations
 // ---------------------------------------------------------------------------
 
@@ -410,6 +514,12 @@ export const usersRelations = relations(users, ({ many }) => ({
   }),
   reviewedLeaveRequests: many(leaveRequests, {
     relationName: 'reviewedLeaves',
+  }),
+  halfDayRequests: many(halfDayRequests, {
+    relationName: 'employeeHalfDays',
+  }),
+  reviewedHalfDayRequests: many(halfDayRequests, {
+    relationName: 'reviewedHalfDays',
   }),
   payrollRecords: many(payrollRecords, {
     relationName: 'employeePayrolls',
@@ -477,6 +587,22 @@ export const qrAttendanceTokensRelations = relations(
   })
 );
 
+export const halfDayRequestsRelations = relations(
+  halfDayRequests,
+  ({ one }) => ({
+    employee: one(users, {
+      fields: [halfDayRequests.employeeId],
+      references: [users.id],
+      relationName: 'employeeHalfDays',
+    }),
+    reviewer: one(users, {
+      fields: [halfDayRequests.reviewedBy],
+      references: [users.id],
+      relationName: 'reviewedHalfDays',
+    }),
+  })
+);
+
 // ---------------------------------------------------------------------------
 // Inferred Model Types
 // ---------------------------------------------------------------------------
@@ -486,6 +612,17 @@ export type NewUserRecord = typeof users.$inferInsert;
 
 export type LeaveRequestRecord = typeof leaveRequests.$inferSelect;
 export type NewLeaveRequestRecord = typeof leaveRequests.$inferInsert;
+
+export type HalfDayRequestRecord = typeof halfDayRequests.$inferSelect;
+export type NewHalfDayRequestRecord = typeof halfDayRequests.$inferInsert;
+
+export type AutoAbsentRunRecord = typeof autoAbsentRuns.$inferSelect;
+export type NewAutoAbsentRunRecord = typeof autoAbsentRuns.$inferInsert;
+
+export type CompanyOffDayRecord = typeof companyOffDays.$inferSelect;
+export type NewCompanyOffDayRecord = typeof companyOffDays.$inferInsert;
+export type CompanyOffDayType =
+  (typeof companyOffDayTypeEnum.enumValues)[number];
 
 export type AttendanceLogRecord = typeof attendanceLogs.$inferSelect;
 export type NewAttendanceLogRecord = typeof attendanceLogs.$inferInsert;

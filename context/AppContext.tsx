@@ -11,12 +11,16 @@ import React, {
 import {
   AttendanceRecord,
   AttendanceStatus,
+  CompanyOffDay,
   CurrentUser,
   DesignationItem,
   Employee,
+  HalfDayRequest,
   LeaveRequest,
   LeaveStatus,
   LeaveType,
+  NewCompanyOffDayInput,
+  NewHalfDayRequestInput,
   UserRole,
   WorkSchedule,
 } from '@/types';
@@ -62,7 +66,14 @@ export interface NewLeaveRequestInput {
 export interface ManualAttendanceInput {
   employeeId: string;
   date: string;
-  status: 'On Time' | 'Late' | 'Absent' | 'Paid Leave' | 'Unpaid Leave';
+  status:
+    | 'On Time'
+    | 'Late'
+    | 'Absent'
+    | 'Paid Leave'
+    | 'Unpaid Leave'
+    | 'Paid Half Day'
+    | 'Unpaid Half Day';
   leaveType?: LeaveType;
   checkInTime?: string | null;
   checkOutTime?: string | null;
@@ -90,6 +101,16 @@ export interface LeaveActionResult extends AuthActionResult {
   leaveRequest?: LeaveRequest;
 }
 
+export interface HalfDayActionResult extends AuthActionResult {
+  halfDayRequest?: HalfDayRequest;
+}
+
+export interface ReviewHalfDayInput {
+  decision: 'approve' | 'reject';
+  payType?: 'paid' | 'unpaid';
+  adminNote?: string;
+}
+
 export interface AvatarUploadResult extends AuthActionResult {
   avatarUrl?: string;
   avatarPublicId?: string;
@@ -97,6 +118,10 @@ export interface AvatarUploadResult extends AuthActionResult {
 
 export interface DesignationActionResult extends AuthActionResult {
   designation?: DesignationItem;
+}
+
+export interface CompanyOffDayActionResult extends AuthActionResult {
+  offDay?: CompanyOffDay;
 }
 
 interface SlipStatusMap {
@@ -112,6 +137,8 @@ interface AppContextValue {
   designations: DesignationItem[];
   attendanceRecords: AttendanceRecord[];
   leaveRequests: LeaveRequest[];
+  halfDayRequests: HalfDayRequest[];
+  companyOffDays: CompanyOffDay[];
   currentUser: CurrentUser | null;
   role: UserRole | null;
   activeEmployeeId: string;
@@ -121,8 +148,14 @@ interface AppContextValue {
   refreshAll: () => Promise<void>;
   refreshAttendance: () => Promise<void>;
   refreshDesignations: () => Promise<void>;
+  refreshHalfDayRequests: () => Promise<void>;
+  refreshCompanyOffDays: () => Promise<void>;
   addDesignation: (name: string) => Promise<DesignationActionResult>;
   deleteDesignation: (id: string) => Promise<AuthActionResult>;
+  addCompanyOffDay: (
+    input: NewCompanyOffDayInput
+  ) => Promise<CompanyOffDayActionResult>;
+  deleteCompanyOffDay: (id: string) => Promise<AuthActionResult>;
   loginAsAdmin: (email: string, password: string) => Promise<AuthActionResult>;
   loginAsEmployee: (
     email: string,
@@ -160,6 +193,7 @@ interface AppContextValue {
     id: string,
     patch: EditAttendancePatch
   ) => Promise<AttendanceActionResult>;
+  deleteAttendanceLog: (id: string) => Promise<AuthActionResult>;
   submitLeaveRequest: (
     input: NewLeaveRequestInput
   ) => Promise<LeaveActionResult>;
@@ -169,6 +203,14 @@ interface AppContextValue {
     decision: Exclude<LeaveStatus, 'Pending'>,
     reviewerNote?: string
   ) => Promise<AuthActionResult>;
+  submitHalfDayRequest: (
+    input: NewHalfDayRequestInput
+  ) => Promise<HalfDayActionResult>;
+  withdrawHalfDayRequest: (id: string) => Promise<AuthActionResult>;
+  reviewHalfDayRequest: (
+    id: string,
+    input: ReviewHalfDayInput
+  ) => Promise<HalfDayActionResult>;
   // Admin-only Automated Payroll Engine State & Actions
   payrollSettings: PayrollSettings;
   payrollRuns: Record<string, MonthlyPayrollRunSummary>;
@@ -229,6 +271,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     AttendanceRecord[]
   >([]);
   const [leaveRequests, setLeaveRequests] = useState<LeaveRequest[]>([]);
+  const [halfDayRequests, setHalfDayRequests] = useState<HalfDayRequest[]>([]);
+  const [companyOffDays, setCompanyOffDays] = useState<CompanyOffDay[]>([]);
 
   // Admin-only payroll state backed by Neon payroll_records
   const [payrollSettings, setPayrollSettings] = useState<PayrollSettings>(
@@ -247,6 +291,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setDesignations([]);
     setAttendanceRecords([]);
     setLeaveRequests([]);
+    setHalfDayRequests([]);
+    setCompanyOffDays([]);
     setSlipStatuses({});
     setPayrollRuns({});
     setPayrollAdjustments({});
@@ -274,6 +320,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             cache: 'no-store',
             credentials: 'include',
           }),
+          fetch('/api/half-days', {
+            cache: 'no-store',
+            credentials: 'include',
+          }),
+          fetch('/api/off-days', {
+            cache: 'no-store',
+            credentials: 'include',
+          }),
         ];
 
         if (user.role === 'admin') {
@@ -286,27 +340,53 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
 
         const responses = await Promise.all(requests);
-        const [empRes, attRes, leaveRes, desigRes, payRes] = responses;
+        const [
+          empRes,
+          attRes,
+          leaveRes,
+          desigRes,
+          halfDayRes,
+          offDayRes,
+          payRes,
+        ] = responses;
 
         if (
           empRes.status === 401 ||
           attRes.status === 401 ||
           leaveRes.status === 401 ||
-          desigRes.status === 401
+          desigRes.status === 401 ||
+          halfDayRes.status === 401 ||
+          offDayRes.status === 401
         ) {
           setCurrentUser(null);
           clearDomainData();
           return;
         }
 
-        const [empData, attData, leaveData, desigData] = await Promise.all([
+        const [
+          empData,
+          attData,
+          leaveData,
+          desigData,
+          halfDayData,
+          offDayData,
+        ] = await Promise.all([
           parseJsonSafe<{ employees?: Employee[]; error?: string }>(empRes),
-          parseJsonSafe<{ records?: AttendanceRecord[]; error?: string }>(attRes),
+          parseJsonSafe<{ records?: AttendanceRecord[]; error?: string }>(
+            attRes
+          ),
           parseJsonSafe<{ leaveRequests?: LeaveRequest[]; error?: string }>(
             leaveRes
           ),
           parseJsonSafe<{ designations?: DesignationItem[]; error?: string }>(
             desigRes
+          ),
+          parseJsonSafe<{
+            halfDayRequests?: HalfDayRequest[];
+            error?: string;
+          }>(halfDayRes),
+          parseJsonSafe<{ offDays?: CompanyOffDay[]; error?: string }>(
+            offDayRes
           ),
         ]);
 
@@ -324,11 +404,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           desigRes.ok && Array.isArray(desigData?.designations)
             ? desigData.designations
             : [];
+        const loadedHalfDays =
+          halfDayRes.ok && Array.isArray(halfDayData?.halfDayRequests)
+            ? halfDayData.halfDayRequests
+            : [];
+        const loadedOffDays =
+          offDayRes.ok && Array.isArray(offDayData?.offDays)
+            ? offDayData.offDays
+            : [];
 
         setEmployees(loadedEmployees);
         setAttendanceRecords(loadedAttendance);
         setLeaveRequests(loadedLeaves);
         setDesignations(loadedDesignations);
+        setHalfDayRequests(loadedHalfDays);
+        setCompanyOffDays(loadedOffDays);
 
         if (user.role === 'admin') {
           setActiveStaffCount(
@@ -362,7 +452,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               month: m,
               attendanceRecords: loadedAttendance,
               leaveRequests: loadedLeaves,
-              settings: payrollSettings,
+              settings: {
+                ...payrollSettings,
+                holidays: Array.from(
+                  new Set([
+                    ...payrollSettings.holidays,
+                    ...loadedOffDays.map((o) => o.offDate),
+                  ])
+                ),
+              },
               adjustmentsByKey: payrollAdjustments,
               slipStatuses: nextStatuses,
               generatedAt: latestUpdate ?? new Date().toISOString(),
@@ -528,6 +626,129 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       console.error('[AppContext] Failed to refresh designations:', err);
     }
   }, [currentUser, clearDomainData]);
+
+  const refreshHalfDayRequests = useCallback(async () => {
+    if (!currentUser) return;
+    try {
+      const res = await fetch('/api/half-days', {
+        cache: 'no-store',
+        credentials: 'include',
+      });
+      if (res.status === 401) {
+        setCurrentUser(null);
+        clearDomainData();
+        return;
+      }
+      if (!res.ok) return;
+      const data = await parseJsonSafe<{
+        halfDayRequests?: HalfDayRequest[];
+      }>(res);
+      if (Array.isArray(data?.halfDayRequests)) {
+        setHalfDayRequests(data.halfDayRequests);
+      }
+    } catch (err) {
+      console.error('[AppContext] Failed to refresh half-day requests:', err);
+    }
+  }, [currentUser, clearDomainData]);
+
+  const refreshCompanyOffDays = useCallback(async () => {
+    if (!currentUser) return;
+    try {
+      const res = await fetch('/api/off-days', {
+        cache: 'no-store',
+        credentials: 'include',
+      });
+      if (res.status === 401) {
+        setCurrentUser(null);
+        clearDomainData();
+        return;
+      }
+      if (!res.ok) return;
+      const data = await parseJsonSafe<{ offDays?: CompanyOffDay[] }>(res);
+      if (Array.isArray(data?.offDays)) {
+        setCompanyOffDays(data.offDays);
+      }
+    } catch (err) {
+      console.error('[AppContext] Failed to refresh company off-days:', err);
+    }
+  }, [currentUser, clearDomainData]);
+
+  const addCompanyOffDay = useCallback(
+    async (
+      input: NewCompanyOffDayInput
+    ): Promise<CompanyOffDayActionResult> => {
+      if (currentUser?.role !== 'admin') {
+        return { ok: false, error: 'Unauthorized action.' };
+      }
+      try {
+        const res = await fetch('/api/off-days', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          cache: 'no-store',
+          body: JSON.stringify(input),
+        });
+        const data = await parseJsonSafe<{
+          offDay?: CompanyOffDay;
+          error?: string;
+        }>(res);
+        if (!res.ok || !data?.offDay) {
+          return {
+            ok: false,
+            error: data?.error || 'Failed to add company off-day.',
+          };
+        }
+        setCompanyOffDays((prev) =>
+          [...prev, data.offDay!].sort((a, b) =>
+            a.offDate.localeCompare(b.offDate)
+          )
+        );
+        return { ok: true, offDay: data.offDay };
+      } catch (err) {
+        return {
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Network error while adding company off-day.',
+        };
+      }
+    },
+    [currentUser]
+  );
+
+  const deleteCompanyOffDay = useCallback(
+    async (id: string): Promise<AuthActionResult> => {
+      if (currentUser?.role !== 'admin') {
+        return { ok: false, error: 'Unauthorized action.' };
+      }
+      try {
+        const res = await fetch(`/api/off-days/${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+          credentials: 'include',
+          cache: 'no-store',
+        });
+        const data = await parseJsonSafe<{ ok?: boolean; error?: string }>(res);
+        if (!res.ok) {
+          return {
+            ok: false,
+            error: data?.error || 'Failed to delete company off-day.',
+          };
+        }
+        setCompanyOffDays((prev) => prev.filter((item) => item.id !== id));
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Network error while deleting company off-day.',
+        };
+      }
+    },
+    [currentUser]
+  );
 
   const addDesignation = useCallback(
     async (name: string): Promise<DesignationActionResult> => {
@@ -947,6 +1168,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           prev.filter((rec) => rec.employeeId !== id)
         );
         setLeaveRequests((prev) => prev.filter((req) => req.employeeId !== id));
+        setHalfDayRequests((prev) =>
+          prev.filter((req) => req.employeeId !== id)
+        );
         return { ok: true };
       } catch (err) {
         return {
@@ -1176,6 +1400,43 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [currentUser, upsertAttendanceInState]
   );
 
+  const deleteAttendanceLog = useCallback(
+    async (id: string): Promise<AuthActionResult> => {
+      if (currentUser?.role !== 'admin') {
+        return {
+          ok: false,
+          error: 'Only administrators can delete attendance records.',
+        };
+      }
+      try {
+        const res = await fetch(`/api/attendance/${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+          credentials: 'include',
+          cache: 'no-store',
+        });
+        const data = await parseJsonSafe<{ ok?: boolean; error?: string }>(res);
+        if (!res.ok) {
+          return {
+            ok: false,
+            error: data?.error || 'Failed to delete attendance record.',
+          };
+        }
+        setAttendanceRecords((prev) => prev.filter((rec) => rec.id !== id));
+        await refreshAttendance();
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Network error while deleting attendance record.',
+        };
+      }
+    },
+    [currentUser, refreshAttendance]
+  );
+
   // -------------------------------------------------------------------------
   // Leave Management Actions
   // -------------------------------------------------------------------------
@@ -1319,6 +1580,133 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
 
   // -------------------------------------------------------------------------
+  // Half-Day Request Actions (Employee Self-Service + Admin Review)
+  // -------------------------------------------------------------------------
+
+  const submitHalfDayRequest = useCallback(
+    async (input: NewHalfDayRequestInput): Promise<HalfDayActionResult> => {
+      if (currentUser?.role !== 'employee') {
+        return {
+          ok: false,
+          error: 'Only active employees can submit half-day requests.',
+        };
+      }
+      try {
+        const res = await fetch('/api/half-days', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          cache: 'no-store',
+          body: JSON.stringify(input),
+        });
+        const data = await parseJsonSafe<{
+          halfDayRequest?: HalfDayRequest;
+          error?: string;
+        }>(res);
+
+        if (!res.ok || !data?.halfDayRequest) {
+          return {
+            ok: false,
+            error: data?.error || 'Failed to submit half-day request.',
+          };
+        }
+
+        setHalfDayRequests((prev) => [data.halfDayRequest!, ...prev]);
+        return { ok: true, halfDayRequest: data.halfDayRequest };
+      } catch (err) {
+        return {
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Network error while submitting half-day request.',
+        };
+      }
+    },
+    [currentUser]
+  );
+
+  const withdrawHalfDayRequest = useCallback(
+    async (id: string): Promise<AuthActionResult> => {
+      if (!currentUser) {
+        return { ok: false, error: 'Please sign in first.' };
+      }
+      try {
+        const res = await fetch(`/api/half-days/${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+          credentials: 'include',
+          cache: 'no-store',
+        });
+        const data = await parseJsonSafe<{ ok?: boolean; error?: string }>(res);
+        if (!res.ok) {
+          return {
+            ok: false,
+            error: data?.error || 'Failed to withdraw half-day request.',
+          };
+        }
+
+        setHalfDayRequests((prev) => prev.filter((req) => req.id !== id));
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Network error while withdrawing half-day request.',
+        };
+      }
+    },
+    [currentUser]
+  );
+
+  const reviewHalfDayRequest = useCallback(
+    async (
+      id: string,
+      input: ReviewHalfDayInput
+    ): Promise<HalfDayActionResult> => {
+      if (currentUser?.role !== 'admin') {
+        return {
+          ok: false,
+          error: 'Only administrators can review half-day requests.',
+        };
+      }
+      try {
+        const res = await fetch(`/api/half-days/${encodeURIComponent(id)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          cache: 'no-store',
+          body: JSON.stringify(input),
+        });
+        const data = await parseJsonSafe<{
+          halfDayRequest?: HalfDayRequest;
+          error?: string;
+        }>(res);
+
+        if (!res.ok || !data?.halfDayRequest) {
+          return {
+            ok: false,
+            error: data?.error || 'Failed to update half-day request.',
+          };
+        }
+
+        await Promise.all([refreshHalfDayRequests(), refreshAttendance()]);
+        return { ok: true, halfDayRequest: data.halfDayRequest };
+      } catch (err) {
+        return {
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Network error while reviewing half-day request.',
+        };
+      }
+    },
+    [currentUser, refreshHalfDayRequests, refreshAttendance]
+  );
+
+  // -------------------------------------------------------------------------
   // Scoped Role Projections
   // -------------------------------------------------------------------------
 
@@ -1363,9 +1751,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return leaveRequests;
   }, [currentUser, leaveRequests]);
 
+  const scopedHalfDays = useMemo(() => {
+    if (currentUser?.role === 'employee') {
+      return halfDayRequests.filter(
+        (r) => r.employeeId === currentUser.employeeId
+      );
+    }
+    if (!currentUser) return [];
+    return halfDayRequests;
+  }, [currentUser, halfDayRequests]);
+
   // -------------------------------------------------------------------------
   // Admin-only Automated Payroll Engine Actions (Persisted in Neon)
   // -------------------------------------------------------------------------
+
+  const effectivePayrollSettings = useMemo<PayrollSettings>(() => {
+    const offDates = companyOffDays.map((o) => o.offDate);
+    return {
+      ...payrollSettings,
+      holidays: Array.from(new Set([...payrollSettings.holidays, ...offDates])),
+    };
+  }, [payrollSettings, companyOffDays]);
 
   const getMonthlyPayroll = useCallback(
     (month: string): MonthlyPayrollRunSummary | null => {
@@ -1376,7 +1782,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         month,
         attendanceRecords,
         leaveRequests,
-        settings: payrollSettings,
+        settings: effectivePayrollSettings,
         adjustmentsByKey: payrollAdjustments,
         slipStatuses,
         generatedAt: existingRun?.generatedAt ?? new Date().toISOString(),
@@ -1388,7 +1794,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       attendanceRecords,
       leaveRequests,
       payrollRuns,
-      payrollSettings,
+      effectivePayrollSettings,
       payrollAdjustments,
       slipStatuses,
     ]
@@ -1405,7 +1811,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           cache: 'no-store',
           body: JSON.stringify({
             month,
-            settings: payrollSettings,
+            settings: effectivePayrollSettings,
             adjustmentsByKey: payrollAdjustments,
           }),
         });
@@ -1442,7 +1848,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         return null;
       }
     },
-    [currentUser?.role, payrollSettings, payrollAdjustments]
+    [currentUser?.role, effectivePayrollSettings, payrollAdjustments]
   );
 
   const updatePayrollSettings = useCallback(
@@ -1563,7 +1969,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 month: parsed.month,
                 attendanceRecords,
                 leaveRequests,
-                settings: payrollSettings,
+                settings: effectivePayrollSettings,
                 adjustmentsByKey: payrollAdjustments,
                 slipStatuses: next,
                 generatedAt:
@@ -1591,7 +1997,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       employees,
       attendanceRecords,
       leaveRequests,
-      payrollSettings,
+      effectivePayrollSettings,
       payrollAdjustments,
     ]
   );
@@ -1663,6 +2069,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       designations,
       attendanceRecords: scopedAttendance,
       leaveRequests: scopedLeaves,
+      halfDayRequests: scopedHalfDays,
+      companyOffDays,
       currentUser,
       role,
       activeEmployeeId,
@@ -1674,8 +2082,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       refreshAll,
       refreshAttendance,
       refreshDesignations,
+      refreshHalfDayRequests,
+      refreshCompanyOffDays,
       addDesignation,
       deleteDesignation,
+      addCompanyOffDay,
+      deleteCompanyOffDay,
       loginAsAdmin,
       loginAsEmployee,
       updateAdminPassword,
@@ -1689,9 +2101,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       checkOut,
       markManualAttendance,
       editAttendanceRecord,
+      deleteAttendanceLog,
       submitLeaveRequest,
       withdrawLeaveRequest,
       reviewLeaveRequest,
+      submitHalfDayRequest,
+      withdrawHalfDayRequest,
+      reviewHalfDayRequest,
       payrollSettings: isAdminSession
         ? payrollSettings
         : DEFAULT_PAYROLL_SETTINGS,
@@ -1714,6 +2130,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       designations,
       scopedAttendance,
       scopedLeaves,
+      scopedHalfDays,
+      companyOffDays,
       currentUser,
       role,
       activeEmployeeId,
@@ -1723,8 +2141,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       refreshAll,
       refreshAttendance,
       refreshDesignations,
+      refreshHalfDayRequests,
+      refreshCompanyOffDays,
       addDesignation,
       deleteDesignation,
+      addCompanyOffDay,
+      deleteCompanyOffDay,
       loginAsAdmin,
       loginAsEmployee,
       updateAdminPassword,
@@ -1738,9 +2160,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       checkOut,
       markManualAttendance,
       editAttendanceRecord,
+      deleteAttendanceLog,
       submitLeaveRequest,
       withdrawLeaveRequest,
       reviewLeaveRequest,
+      submitHalfDayRequest,
+      withdrawHalfDayRequest,
+      reviewHalfDayRequest,
       payrollSettings,
       payrollRuns,
       payrollAdjustments,

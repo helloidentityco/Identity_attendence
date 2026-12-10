@@ -306,8 +306,10 @@ export async function POST(request: NextRequest) {
       tokenRow.employeeId
     );
     if (eligibleAction !== tokenRow.actionType) {
-      const eligibilityMessage =
-        eligibleAction === 'on_leave'
+      const isHalfDay = eligibleAction === 'on_half_day';
+      const eligibilityMessage = isHalfDay
+        ? "You're on Half Day today."
+        : eligibleAction === 'on_leave'
           ? 'Cannot mark attendance on an approved leave day.'
           : eligibleAction === 'already_completed'
             ? 'You have already completed check-in and check-out for today.'
@@ -318,7 +320,7 @@ export async function POST(request: NextRequest) {
       return jsonNoStore(
         {
           marked: false,
-          code: 'ACTION_NOT_ELIGIBLE',
+          code: isHalfDay ? 'ON_HALF_DAY' : 'ACTION_NOT_ELIGIBLE',
           actionType: tokenRow.actionType,
           message: eligibilityMessage,
         },

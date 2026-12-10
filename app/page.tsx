@@ -17,11 +17,13 @@ import AdminSettings from '@/components/admin/AdminSettings';
 import EmployeeDashboard from '@/components/employee/EmployeeDashboard';
 import MyAttendanceHistory from '@/components/employee/MyAttendanceHistory';
 import MyLeaveRequests from '@/components/employee/MyLeaveRequests';
+import MyHalfDayRequests from '@/components/employee/MyHalfDayRequests';
 
 const VALID_EMPLOYEE_SECTIONS = new Set<EmployeeSection>([
   'dashboard',
   'history',
   'leave',
+  'half-days',
 ]);
 
 const RESTRICTED_EMPLOYEE_KEYWORDS = ['salary', 'payroll', 'payslip', 'admin'];
@@ -138,6 +140,7 @@ function EmployeeWorkspace({
         )}
         {safeSection === 'history' && <MyAttendanceHistory />}
         {safeSection === 'leave' && <MyLeaveRequests />}
+        {safeSection === 'half-days' && <MyHalfDayRequests />}
       </motion.div>
     </PortalShell>
   );

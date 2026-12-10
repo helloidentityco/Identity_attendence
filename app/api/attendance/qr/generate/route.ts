@@ -63,6 +63,16 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    if (actionState === 'on_half_day') {
+      return jsonNoStore(
+        {
+          error: "You're on Half Day today.",
+          code: 'ON_HALF_DAY',
+        },
+        409
+      );
+    }
+
     if (actionState === 'on_leave') {
       return jsonNoStore(
         {

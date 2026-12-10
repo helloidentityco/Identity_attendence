@@ -1,21 +1,32 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { CalendarOff, CheckCircle2, UserCheck, UserX, X } from 'lucide-react';
-import { ManualAttendanceInput, useApp } from '@/context/AppContext';
-import { LeaveType } from '@/types';
 import {
+  CalendarOff,
+  CheckCircle2,
+  Clock,
+  Trash2,
+  UserCheck,
+  UserX,
+  X,
+} from 'lucide-react';
+import { ManualAttendanceInput, useApp } from '@/context/AppContext';
+import { AttendanceStatus, LeaveType } from '@/types';
+import {
+  computeHalfDayDefaultEnd,
+  computeManualPresentPreview,
   formatLocalDate,
   formatShiftRange,
   timeToMinutes,
 } from '@/lib/timeUtils';
 
-type ModalStatusMode = 'On Time' | 'Absent' | 'Leave';
-type LeavePayMode = 'paid' | 'unpaid';
+type ModalStatusMode = 'Present' | 'Absent' | 'Leave' | 'HalfDay';
+type PayMode = 'paid' | 'unpaid';
 
 const LEAVE_TYPE_OPTIONS: LeaveType[] = [
   'Annual Leave',
   'Sick Leave',
+  'Casual Leave',
   'Personal Leave',
   'Emergency Leave',
 ];
@@ -23,9 +34,17 @@ const LEAVE_TYPE_OPTIONS: LeaveType[] = [
 interface ManualAttendanceModalProps {
   initialEmployeeId?: string;
   initialDate?: string;
-  initialStatus?: 'On Time' | 'Absent' | 'Paid Leave' | 'Unpaid Leave';
+  initialStatus?: AttendanceStatus;
   onClose: () => void;
   onSaved?: (message: string) => void;
+}
+
+function isHalfDayStatus(status?: AttendanceStatus): boolean {
+  return (
+    status === 'Paid Half Day' ||
+    status === 'Unpaid Half Day' ||
+    status === 'Half-Day'
+  );
 }
 
 export default function ManualAttendanceModal({
@@ -35,8 +54,13 @@ export default function ManualAttendanceModal({
   onClose,
   onSaved,
 }: ManualAttendanceModalProps) {
-  const { currentUser, employees, attendanceRecords, markManualAttendance } =
-    useApp();
+  const {
+    currentUser,
+    employees,
+    attendanceRecords,
+    markManualAttendance,
+    deleteAttendanceLog,
+  } = useApp();
 
   const defaultEmployeeId = useMemo(() => {
     if (
@@ -59,30 +83,29 @@ export default function ManualAttendanceModal({
   const initialEmp = employees.find((e) => e.id === defaultEmployeeId);
 
   const resolvedInitialMode = (): ModalStatusMode => {
-    if (initialStatus === 'Paid Leave' || initialStatus === 'Unpaid Leave') {
+    const srcStatus = initialStatus ?? initialRecord?.status;
+    if (srcStatus === 'Paid Leave' || srcStatus === 'Unpaid Leave') {
       return 'Leave';
     }
-    if (initialStatus === 'Absent') return 'Absent';
-    if (initialStatus === 'On Time') return 'On Time';
-    if (
-      initialRecord?.status === 'Paid Leave' ||
-      initialRecord?.status === 'Unpaid Leave'
-    ) {
-      return 'Leave';
+    if (isHalfDayStatus(srcStatus)) {
+      return 'HalfDay';
     }
-    if (initialRecord?.status === 'Absent') return 'Absent';
-    return 'On Time';
+    if (srcStatus === 'Absent') return 'Absent';
+    return 'Present';
   };
 
-  const resolvedInitialPayType = (): LeavePayMode => {
-    if (
-      initialStatus === 'Unpaid Leave' ||
-      initialRecord?.status === 'Unpaid Leave'
-    ) {
-      return 'unpaid';
-    }
-    return 'paid';
+  const resolvedInitialLeavePay = (): PayMode => {
+    const srcStatus = initialStatus ?? initialRecord?.status;
+    return srcStatus === 'Unpaid Leave' ? 'unpaid' : 'paid';
   };
+
+  const resolvedInitialHalfDayPay = (): PayMode => {
+    const srcStatus = initialStatus ?? initialRecord?.status;
+    return srcStatus === 'Unpaid Half Day' ? 'unpaid' : 'paid';
+  };
+
+  const defaultShiftStart = initialEmp?.schedule.startTime ?? '09:00';
+  const defaultShiftEnd = initialEmp?.schedule.endTime ?? '17:00';
 
   const [employeeId, setEmployeeId] = useState(defaultEmployeeId);
   const [date, setDate] = useState(defaultDate);
@@ -91,41 +114,91 @@ export default function ManualAttendanceModal({
   const [leaveType, setLeaveType] = useState<LeaveType>(
     initialRecord?.leaveType ?? 'Annual Leave'
   );
-  const [leavePayType, setLeavePayType] = useState<LeavePayMode>(
-    resolvedInitialPayType
+  const [leavePayType, setLeavePayType] = useState<PayMode>(
+    resolvedInitialLeavePay
+  );
+  const [halfDayPayType, setHalfDayPayType] = useState<PayMode>(
+    resolvedInitialHalfDayPay
   );
   const [checkInTime, setCheckInTime] = useState(
-    initialRecord?.checkInTime ?? initialEmp?.schedule.startTime ?? '09:00'
+    initialRecord?.checkInTime ?? defaultShiftStart
   );
   const [checkOutTime, setCheckOutTime] = useState(
-    initialRecord?.checkOutTime ?? initialEmp?.schedule.endTime ?? '17:00'
+    initialRecord?.checkOutTime ?? defaultShiftEnd
+  );
+  const [halfDayFromTime, setHalfDayFromTime] = useState(() =>
+    isHalfDayStatus(initialRecord?.status) && initialRecord?.checkInTime
+      ? initialRecord.checkInTime
+      : defaultShiftStart
+  );
+  const [halfDayToTime, setHalfDayToTime] = useState(() =>
+    isHalfDayStatus(initialRecord?.status) && initialRecord?.checkOutTime
+      ? initialRecord.checkOutTime
+      : computeHalfDayDefaultEnd(defaultShiftStart, defaultShiftEnd)
   );
   const [notes, setNotes] = useState(initialRecord?.notes ?? '');
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
   const [error, setError] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+
+  const selectedEmployee = employees.find((e) => e.id === employeeId);
+  const existingForSelection = findExisting(employeeId, date);
+
+  const presentPreview = useMemo(() => {
+    const shiftStart = selectedEmployee?.schedule.startTime ?? '09:00';
+    const shiftEnd = selectedEmployee?.schedule.endTime ?? '17:00';
+    if (!checkInTime) {
+      return { label: 'On Time · 0 mins late' };
+    }
+    return computeManualPresentPreview({
+      checkInTime,
+      checkOutTime,
+      shiftStart,
+      shiftEnd,
+    });
+  }, [checkInTime, checkOutTime, selectedEmployee]);
 
   if (currentUser?.role !== 'admin') {
     return null;
   }
 
-  const selectedEmployee = employees.find((e) => e.id === employeeId);
-  const existingForSelection = findExisting(employeeId, date);
-
   const syncFieldsForSelection = (nextEmpId: string, nextDate: string) => {
     const emp = employees.find((e) => e.id === nextEmpId);
     const rec = findExisting(nextEmpId, nextDate);
-    setCheckInTime(rec?.checkInTime ?? emp?.schedule.startTime ?? '09:00');
-    setCheckOutTime(rec?.checkOutTime ?? emp?.schedule.endTime ?? '17:00');
+    const sStart = emp?.schedule.startTime ?? '09:00';
+    const sEnd = emp?.schedule.endTime ?? '17:00';
+
+    setCheckInTime(rec?.checkInTime ?? sStart);
+    setCheckOutTime(rec?.checkOutTime ?? sEnd);
+    setHalfDayFromTime(
+      isHalfDayStatus(rec?.status) && rec?.checkInTime
+        ? rec.checkInTime
+        : sStart
+    );
+    setHalfDayToTime(
+      isHalfDayStatus(rec?.status) && rec?.checkOutTime
+        ? rec.checkOutTime
+        : computeHalfDayDefaultEnd(sStart, sEnd)
+    );
+
     if (rec?.status === 'Paid Leave' || rec?.status === 'Unpaid Leave') {
       setStatusMode('Leave');
       setLeavePayType(rec.status === 'Unpaid Leave' ? 'unpaid' : 'paid');
       setLeaveType(rec.leaveType ?? 'Annual Leave');
+    } else if (isHalfDayStatus(rec?.status)) {
+      setStatusMode('HalfDay');
+      setHalfDayPayType(
+        rec?.status === 'Unpaid Half Day' ? 'unpaid' : 'paid'
+      );
     } else if (rec?.status === 'Absent') {
       setStatusMode('Absent');
-    } else if (rec?.status === 'On Time') {
-      setStatusMode('On Time');
+    } else if (rec?.status === 'On Time' || rec?.status === 'Late') {
+      setStatusMode('Present');
     }
+
     setNotes(rec?.notes ?? '');
+    setConfirmDelete(false);
     setError('');
   };
 
@@ -139,9 +212,38 @@ export default function ManualAttendanceModal({
     syncFieldsForSelection(employeeId, nextDate);
   };
 
+  const handleSelectHalfDayMode = () => {
+    setStatusMode('HalfDay');
+    if (!halfDayFromTime || !halfDayToTime) {
+      const sStart = selectedEmployee?.schedule.startTime ?? '09:00';
+      const sEnd = selectedEmployee?.schedule.endTime ?? '17:00';
+      setHalfDayFromTime(sStart);
+      setHalfDayToTime(computeHalfDayDefaultEnd(sStart, sEnd));
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!existingForSelection || isDeleting || isSaving) return;
+    setError('');
+    setIsDeleting(true);
+    try {
+      const res = await deleteAttendanceLog(existingForSelection.id);
+      if (!res.ok) {
+        setError(res.error ?? 'Failed to delete attendance record.');
+        return;
+      }
+      onSaved?.(
+        `Deleted attendance log for ${selectedEmployee?.name ?? 'Employee'} on ${date}.`
+      );
+      onClose();
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isSaving) return;
+    if (isSaving || isDeleting) return;
     setError('');
 
     if (!employeeId) {
@@ -153,13 +255,29 @@ export default function ManualAttendanceModal({
       return;
     }
 
-    if (statusMode === 'On Time') {
-      if (!checkInTime || !checkOutTime) {
-        setError('Please provide both check-in and check-out times.');
+    if (statusMode === 'Present') {
+      if (!checkInTime) {
+        setError('Please provide a check-in time.');
         return;
       }
-      if (timeToMinutes(checkOutTime) === timeToMinutes(checkInTime)) {
+      if (
+        checkOutTime &&
+        timeToMinutes(checkOutTime) === timeToMinutes(checkInTime)
+      ) {
         setError('Check-out time must differ from check-in time.');
+        return;
+      }
+    }
+
+    if (statusMode === 'HalfDay') {
+      if (!halfDayFromTime || !halfDayToTime) {
+        setError('Please provide both Half Day From and To times.');
+        return;
+      }
+      if (
+        timeToMinutes(halfDayToTime) === timeToMinutes(halfDayFromTime)
+      ) {
+        setError('Half Day To time must differ from From time.');
         return;
       }
     }
@@ -170,33 +288,44 @@ export default function ManualAttendanceModal({
     }
 
     const payload: ManualAttendanceInput =
-      statusMode === 'Leave'
+      statusMode === 'HalfDay'
         ? {
             employeeId,
             date,
-            status: leavePayType === 'unpaid' ? 'Unpaid Leave' : 'Paid Leave',
-            leaveType,
-            checkInTime: null,
-            checkOutTime: null,
+            status:
+              halfDayPayType === 'unpaid' ? 'Unpaid Half Day' : 'Paid Half Day',
+            checkInTime: halfDayFromTime,
+            checkOutTime: halfDayToTime,
             notes,
           }
-        : statusMode === 'Absent'
+        : statusMode === 'Leave'
           ? {
               employeeId,
               date,
-              status: 'Absent',
+              status:
+                leavePayType === 'unpaid' ? 'Unpaid Leave' : 'Paid Leave',
+              leaveType,
               checkInTime: null,
               checkOutTime: null,
               notes,
             }
-          : {
-              employeeId,
-              date,
-              status: 'On Time',
-              checkInTime,
-              checkOutTime,
-              notes,
-            };
+          : statusMode === 'Absent'
+            ? {
+                employeeId,
+                date,
+                status: 'Absent',
+                checkInTime: null,
+                checkOutTime: null,
+                notes,
+              }
+            : {
+                employeeId,
+                date,
+                status: 'On Time',
+                checkInTime,
+                checkOutTime: checkOutTime || null,
+                notes,
+              };
 
     setIsSaving(true);
     try {
@@ -205,12 +334,13 @@ export default function ManualAttendanceModal({
         setError(res.error ?? 'Failed to save attendance record.');
         return;
       }
+      const savedStatus = res.record?.status ?? payload.status;
       const label =
         statusMode === 'Leave'
-          ? `${leaveType} (${leavePayType === 'unpaid' ? 'Unpaid Leave' : 'Paid Leave'})`
-          : statusMode === 'On Time'
-            ? 'Present (On Time)'
-            : 'Absent';
+          ? `${leaveType} (${savedStatus})`
+          : statusMode === 'HalfDay'
+            ? `${savedStatus} (${halfDayFromTime}–${halfDayToTime})`
+            : savedStatus;
       onSaved?.(
         `${selectedEmployee?.name ?? 'Employee'} marked ${label} for ${date}.`
       );
@@ -237,7 +367,7 @@ export default function ManualAttendanceModal({
               Mark Manual Attendance
             </h2>
             <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">
-              Set an employee as Present (On Time), Absent, or on Leave for any
+              Set an employee as Present, Absent, Leave, or Half Day for any
               date.
             </p>
           </div>
@@ -323,28 +453,28 @@ export default function ManualAttendanceModal({
             </div>
           )}
 
-          {/* 3-Option Status Choice */}
+          {/* 4-Option 2x2 Status Choice */}
           <div className="space-y-2">
             <p className="text-xs font-semibold text-neutral-700 dark:text-neutral-300">
               Attendance Status
             </p>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <button
                 type="button"
-                onClick={() => setStatusMode('On Time')}
+                onClick={() => setStatusMode('Present')}
                 className={`p-3 rounded-lg border text-left transition-colors flex items-start gap-2.5 ${
-                  statusMode === 'On Time'
+                  statusMode === 'Present'
                     ? 'border-[#0023BC] dark:border-[#B8F00F] bg-[#B8F00F]/15 dark:bg-[#B8F00F]/10'
                     : 'border-neutral-200 dark:border-[#2A2A2A] hover:bg-neutral-50 dark:hover:bg-[#141414]'
                 }`}
               >
                 <UserCheck className="w-4 h-4 text-emerald-700 dark:text-[#B8F00F] mt-0.5 shrink-0" />
-                <div>
+                <div className="min-w-0">
                   <p className="text-sm font-bold text-[#000000] dark:text-white">
                     Present
                   </p>
-                  <p className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-0.5">
-                    On Time · 0 mins late
+                  <p className="text-[11px] text-neutral-600 dark:text-neutral-400 mt-0.5 truncate">
+                    {presentPreview.label}
                   </p>
                 </div>
               </button>
@@ -388,42 +518,144 @@ export default function ManualAttendanceModal({
                   </p>
                 </div>
               </button>
+
+              <button
+                type="button"
+                onClick={handleSelectHalfDayMode}
+                className={`p-3 rounded-lg border text-left transition-colors flex items-start gap-2.5 ${
+                  statusMode === 'HalfDay'
+                    ? 'border-sky-600 dark:border-sky-400 bg-sky-50/70 dark:bg-sky-950/35'
+                    : 'border-neutral-200 dark:border-[#2A2A2A] hover:bg-neutral-50 dark:hover:bg-[#141414]'
+                }`}
+              >
+                <Clock className="w-4 h-4 text-sky-700 dark:text-sky-400 mt-0.5 shrink-0" />
+                <div>
+                  <p className="text-sm font-bold text-[#000000] dark:text-white">
+                    Half Day
+                  </p>
+                  <p className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-0.5">
+                    Paid/Unpaid · custom time range
+                  </p>
+                </div>
+              </button>
             </div>
           </div>
 
-          {/* Timestamps when Present OR Leave Type + Pay Type when Leave */}
-          {statusMode === 'On Time' ? (
-            <div className="grid grid-cols-2 gap-4 pt-1">
-              <div>
-                <label
-                  htmlFor="manual-att-checkin"
-                  className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1"
-                >
-                  Check-In Time
-                </label>
-                <input
-                  id="manual-att-checkin"
-                  type="time"
-                  value={checkInTime}
-                  onChange={(e) => setCheckInTime(e.target.value)}
-                  className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white dark:bg-[#000000] text-[#000000] dark:text-white border border-neutral-300 dark:border-[#2A2A2A] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0023BC] [color-scheme:light] dark:[color-scheme:dark]"
-                />
+          {/* Mode-specific controls */}
+          {statusMode === 'Present' ? (
+            <div className="space-y-2 pt-1">
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label
+                    htmlFor="manual-att-checkin"
+                    className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1"
+                  >
+                    Check-In Time
+                  </label>
+                  <input
+                    id="manual-att-checkin"
+                    type="time"
+                    value={checkInTime}
+                    onChange={(e) => setCheckInTime(e.target.value)}
+                    className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white dark:bg-[#000000] text-[#000000] dark:text-white border border-neutral-300 dark:border-[#2A2A2A] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0023BC] [color-scheme:light] dark:[color-scheme:dark]"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="manual-att-checkout"
+                    className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1"
+                  >
+                    Check-Out Time
+                  </label>
+                  <input
+                    id="manual-att-checkout"
+                    type="time"
+                    value={checkOutTime}
+                    onChange={(e) => setCheckOutTime(e.target.value)}
+                    className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white dark:bg-[#000000] text-[#000000] dark:text-white border border-neutral-300 dark:border-[#2A2A2A] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0023BC] [color-scheme:light] dark:[color-scheme:dark]"
+                  />
+                </div>
               </div>
+              <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                Evaluated status:{' '}
+                <strong className="text-[#000000] dark:text-white">
+                  {presentPreview.label}
+                </strong>
+              </p>
+            </div>
+          ) : statusMode === 'HalfDay' ? (
+            <div className="space-y-3 pt-1">
               <div>
-                <label
-                  htmlFor="manual-att-checkout"
-                  className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1"
+                <p className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
+                  Half Day Pay Type
+                </p>
+                <div
+                  role="group"
+                  aria-label="Half Day pay type"
+                  className="grid grid-cols-2 gap-1.5 p-1 bg-neutral-100 dark:bg-[#141414] border border-neutral-200 dark:border-[#2A2A2A] rounded-lg"
                 >
-                  Check-Out Time
-                </label>
-                <input
-                  id="manual-att-checkout"
-                  type="time"
-                  value={checkOutTime}
-                  onChange={(e) => setCheckOutTime(e.target.value)}
-                  className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white dark:bg-[#000000] text-[#000000] dark:text-white border border-neutral-300 dark:border-[#2A2A2A] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0023BC] [color-scheme:light] dark:[color-scheme:dark]"
-                />
+                  <button
+                    type="button"
+                    onClick={() => setHalfDayPayType('paid')}
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors ${
+                      halfDayPayType === 'paid'
+                        ? 'bg-[#0023BC] text-white'
+                        : 'text-neutral-600 dark:text-neutral-400 hover:text-[#000000] dark:hover:text-white'
+                    }`}
+                  >
+                    Paid Half Day
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setHalfDayPayType('unpaid')}
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors ${
+                      halfDayPayType === 'unpaid'
+                        ? 'bg-purple-600 text-white'
+                        : 'text-neutral-600 dark:text-neutral-400 hover:text-[#000000] dark:hover:text-white'
+                    }`}
+                  >
+                    Unpaid Half Day
+                  </button>
+                </div>
               </div>
+
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label
+                    htmlFor="manual-att-halfday-from"
+                    className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1"
+                  >
+                    Half Day From Time
+                  </label>
+                  <input
+                    id="manual-att-halfday-from"
+                    type="time"
+                    value={halfDayFromTime}
+                    onChange={(e) => setHalfDayFromTime(e.target.value)}
+                    className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white dark:bg-[#000000] text-[#000000] dark:text-white border border-neutral-300 dark:border-[#2A2A2A] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0023BC] [color-scheme:light] dark:[color-scheme:dark]"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="manual-att-halfday-to"
+                    className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1"
+                  >
+                    Half Day To Time
+                  </label>
+                  <input
+                    id="manual-att-halfday-to"
+                    type="time"
+                    value={halfDayToTime}
+                    onChange={(e) => setHalfDayToTime(e.target.value)}
+                    className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white dark:bg-[#000000] text-[#000000] dark:text-white border border-neutral-300 dark:border-[#2A2A2A] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0023BC] [color-scheme:light] dark:[color-scheme:dark]"
+                  />
+                </div>
+              </div>
+
+              <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                Half Day records custom hours with no salary deduction, no late
+                penalty, and no overtime.
+              </p>
             </div>
           ) : statusMode === 'Leave' ? (
             <div className="space-y-3 pt-1">
@@ -509,32 +741,70 @@ export default function ManualAttendanceModal({
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
               placeholder={
-                statusMode === 'On Time'
+                statusMode === 'Present'
                   ? 'e.g. Verified on-site attendance'
                   : statusMode === 'Leave'
                     ? 'e.g. Approved verbally by HR'
-                    : 'e.g. Unplanned absence'
+                    : statusMode === 'HalfDay'
+                      ? 'e.g. Approved half-day shift'
+                      : 'e.g. Unplanned absence'
               }
               className="w-full px-3 py-2 text-sm bg-white dark:bg-[#000000] text-[#000000] dark:text-white border border-neutral-300 dark:border-[#2A2A2A] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0023BC]"
             />
           </div>
 
-          <div className="pt-4 flex items-center justify-end gap-3 border-t border-neutral-200 dark:border-[#222222]">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2 text-sm font-medium text-[#000000] dark:text-neutral-200 bg-white dark:bg-[#141414] border border-neutral-200 dark:border-[#2A2A2A] rounded-lg hover:bg-neutral-50 dark:hover:bg-[#1E1E1E] transition-colors"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={isSaving}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-semibold text-white bg-[#0023BC] rounded-lg hover:bg-[#001C99] disabled:opacity-60 transition-colors"
-            >
-              <CheckCircle2 className="w-4 h-4" />
-              <span>{isSaving ? 'Saving...' : 'Save Attendance'}</span>
-            </button>
+          <div className="pt-4 flex flex-wrap items-center justify-between gap-3 border-t border-neutral-200 dark:border-[#222222]">
+            <div>
+              {existingForSelection &&
+                (confirmDelete ? (
+                  <div className="inline-flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={isDeleting || isSaving}
+                      onClick={() => void handleDelete()}
+                      className="px-3 py-2 text-xs font-semibold text-white bg-rose-600 rounded-lg hover:bg-rose-700 disabled:opacity-60 transition-colors"
+                    >
+                      {isDeleting ? 'Deleting...' : 'Confirm Delete'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isDeleting}
+                      onClick={() => setConfirmDelete(false)}
+                      className="px-2.5 py-2 text-xs font-medium text-neutral-600 dark:text-neutral-300 hover:text-[#000000] dark:hover:text-white"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={isSaving || isDeleting}
+                    onClick={() => setConfirmDelete(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-rose-600 dark:text-rose-400 bg-rose-50/60 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900 rounded-lg hover:bg-rose-100 dark:hover:bg-rose-950/60 transition-colors"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Delete Attendance</span>
+                  </button>
+                ))}
+            </div>
+
+            <div className="flex items-center gap-3 ml-auto">
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-2 text-sm font-medium text-[#000000] dark:text-neutral-200 bg-white dark:bg-[#141414] border border-neutral-200 dark:border-[#2A2A2A] rounded-lg hover:bg-neutral-50 dark:hover:bg-[#1E1E1E] transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isSaving || isDeleting}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-semibold text-white bg-[#0023BC] rounded-lg hover:bg-[#001C99] disabled:opacity-60 transition-colors"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>{isSaving ? 'Saving...' : 'Save Attendance'}</span>
+              </button>
+            </div>
           </div>
         </form>
       </div>

@@ -48,7 +48,8 @@ export default function EmployeeDashboard({
 }: {
   onNavigate: (section: EmployeeSection) => void;
 }) {
-  const { activeEmployee, attendanceRecords, leaveRequests } = useApp();
+  const { activeEmployee, attendanceRecords, leaveRequests, halfDayRequests } =
+    useApp();
 
   const [now, setNow] = useState<Date>(() => new Date());
 
@@ -92,6 +93,9 @@ export default function EmployeeDashboard({
       r.date.startsWith(currentMonthStr)
     );
     const onTimeCount = thisMonth.filter((r) => r.status === 'On Time').length;
+    const coveredCount = thisMonth.filter(
+      (r) => r.status === 'Late Covered'
+    ).length;
     const lateCount = thisMonth.filter((r) => r.status === 'Late').length;
     const totalLateMins = thisMonth.reduce((sum, r) => {
       const effectiveLate =
@@ -104,8 +108,9 @@ export default function EmployeeDashboard({
     ).length;
 
     return {
-      presentDays: onTimeCount + lateCount,
-      onTimeCount,
+      presentDays: onTimeCount + coveredCount + lateCount,
+      onTimeCount: onTimeCount + coveredCount,
+      coveredCount,
       lateCount,
       totalLateMins,
       leaveDays,
@@ -119,11 +124,32 @@ export default function EmployeeDashboard({
     ).length;
   }, [leaveRequests, activeEmployee]);
 
+  const approvedHalfDayToday = useMemo(() => {
+    if (!activeEmployee) return undefined;
+    return halfDayRequests.find(
+      (r) =>
+        r.employeeId === activeEmployee.id &&
+        r.requestDate === todayStr &&
+        (r.status === 'Approved - Paid' || r.status === 'Approved - Unpaid')
+    );
+  }, [halfDayRequests, activeEmployee, todayStr]);
+
   if (!activeEmployee) return null;
 
+  const isHalfDayToday = Boolean(
+    approvedHalfDayToday ||
+      activeShiftRecord?.status === 'Paid Half Day' ||
+      activeShiftRecord?.status === 'Unpaid Half Day' ||
+      activeShiftRecord?.status === 'Half-Day'
+  );
+
   const isOnLeaveToday =
-    activeShiftRecord?.status === 'Paid Leave' ||
-    activeShiftRecord?.status === 'Unpaid Leave';
+    !isHalfDayToday &&
+    (activeShiftRecord?.status === 'Paid Leave' ||
+      activeShiftRecord?.status === 'Unpaid Leave') &&
+    !activeShiftRecord?.checkInTime;
+  const isSundayToday =
+    new Date(`${todayStr}T12:00:00Z`).getUTCDay() === 0;
   const hasCheckedIn = Boolean(activeShiftRecord?.checkInTime);
   const hasCheckedOut = Boolean(activeShiftRecord?.checkOutTime);
 
@@ -281,6 +307,9 @@ export default function EmployeeDashboard({
               hasCheckedIn={hasCheckedIn}
               hasCheckedOut={hasCheckedOut}
               isOnLeaveToday={isOnLeaveToday}
+              isSundayToday={isSundayToday}
+              isHalfDayToday={isHalfDayToday}
+              approvedHalfDayToday={approvedHalfDayToday}
             />
 
             <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed pt-2 border-t border-neutral-100 dark:border-[#1E1E1E]">
@@ -411,6 +440,17 @@ export default function EmployeeDashboard({
                   </td>
                   <td className="py-3 px-4 font-mono text-xs tabular-nums whitespace-nowrap">
                     {(() => {
+                      const isHalfDay =
+                        rec.status === 'Paid Half Day' ||
+                        rec.status === 'Unpaid Half Day' ||
+                        rec.status === 'Half-Day';
+                      if (isHalfDay) {
+                        return (
+                          <span className="text-neutral-400 dark:text-neutral-600">
+                            —
+                          </span>
+                        );
+                      }
                       const effLate =
                         rec.effectiveLateMinutes ??
                         Math.max(

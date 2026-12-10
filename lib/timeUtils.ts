@@ -177,7 +177,7 @@ export function calculateLeaveDays(startDate: string, endDate: string): number {
   while (cursor <= end) {
     totalDays++;
     const day = cursor.getDay();
-    if (day !== 0 && day !== 6) {
+    if (day !== 0) {
       businessDays++;
     }
     cursor.setDate(cursor.getDate() + 1);
@@ -207,7 +207,7 @@ export function expandLeaveDates(startDate: string, endDate: string): string[] {
     const iso = `${cursor.getUTCFullYear()}-${String(cursor.getUTCMonth() + 1).padStart(2, '0')}-${String(cursor.getUTCDate()).padStart(2, '0')}`;
     allDays.push(iso);
     const dow = cursor.getUTCDay();
-    if (dow !== 0 && dow !== 6) {
+    if (dow !== 0) {
       businessDays.push(iso);
     }
     cursor.setUTCDate(cursor.getUTCDate() + 1);
@@ -243,4 +243,90 @@ export function addMinutesToTime(time24: string, deltaMinutes: number): string {
   const h = Math.floor(total / 60);
   const m = total % 60;
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
+/**
+ * Computes the midpoint HH:mm of a shift (supports overnight shifts) for default Half Day end time.
+ */
+export function computeHalfDayDefaultEnd(
+  shiftStart: string,
+  shiftEnd: string
+): string {
+  const startMins = timeToMinutes(shiftStart);
+  let endMins = timeToMinutes(shiftEnd);
+  if (endMins <= startMins) {
+    endMins += 24 * 60;
+  }
+  const halfMins = Math.max(60, Math.round((endMins - startMins) / 2));
+  const targetMins = (startMins + halfMins) % (24 * 60);
+  const h = Math.floor(targetMins / 60);
+  const m = targetMins % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
+/**
+ * Computes a live preview of On-Time/Late/Offset/Overtime for Manual Present entry.
+ */
+export function computeManualPresentPreview(params: {
+  checkInTime: string;
+  checkOutTime: string;
+  shiftStart: string;
+  shiftEnd: string;
+}): {
+  lateMinutes: number;
+  lateOffsetMinutes: number;
+  effectiveLateMinutes: number;
+  overtimeMinutes: number;
+  label: string;
+} {
+  const startMins = timeToMinutes(params.shiftStart);
+  let endMins = timeToMinutes(params.shiftEnd);
+  if (
+    params.shiftEnd === '00:00' ||
+    params.shiftEnd === '24:00' ||
+    endMins <= startMins
+  ) {
+    endMins += 24 * 60;
+  }
+
+  const overtimeStartMins = Math.max(24 * 60, endMins);
+
+  const inMins = timeToMinutes(params.checkInTime);
+  const lateMinutes = Math.max(0, inMins - startMins);
+
+  let extraMinutes = 0;
+  if (params.checkOutTime) {
+    let outMins = timeToMinutes(params.checkOutTime);
+    if (outMins < inMins) {
+      outMins += 24 * 60;
+    }
+    extraMinutes = Math.max(0, outMins - overtimeStartMins);
+  }
+
+  const lateOffsetMinutes = Math.min(lateMinutes, extraMinutes);
+  const effectiveLateMinutes = Math.max(0, lateMinutes - lateOffsetMinutes);
+  const overtimeMinutes = Math.max(0, extraMinutes - lateOffsetMinutes);
+
+  let label = 'On Time · 0 mins late';
+  if (lateMinutes > 0 && effectiveLateMinutes === 0) {
+    label =
+      overtimeMinutes > 0
+        ? `Late Covered · ${lateMinutes}m late covered · +${overtimeMinutes}m OT`
+        : `Late Covered · ${lateMinutes}m late covered`;
+  } else if (effectiveLateMinutes > 0) {
+    label =
+      lateOffsetMinutes > 0
+        ? `Late · ${effectiveLateMinutes} mins late (${lateOffsetMinutes}m covered)`
+        : `Late · ${effectiveLateMinutes} ${effectiveLateMinutes === 1 ? 'min' : 'mins'} late`;
+  } else if (overtimeMinutes > 0) {
+    label = `On Time · +${overtimeMinutes}m OT`;
+  }
+
+  return {
+    lateMinutes,
+    lateOffsetMinutes,
+    effectiveLateMinutes,
+    overtimeMinutes,
+    label,
+  };
 }

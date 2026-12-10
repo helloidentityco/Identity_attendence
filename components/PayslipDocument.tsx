@@ -285,9 +285,11 @@ export default function PayslipDocument({
                     Half-Day Deductions
                   </p>
                   <p className="text-[11px] text-neutral-500 dark:text-neutral-400 print:text-neutral-600">
-                    {slip.halfDaysUnpaid} uncovered × 0.50 day
+                    {slip.halfDaysUnpaid > 0
+                      ? `Unapproved Half Days (${slip.halfDaysUnpaid} × 0.50d = ${slip.halfDayDeductionDays.toFixed(2)} day)`
+                      : `${slip.halfDaysUnpaid} uncovered × 0.50 day`}
                     {slip.halfDaysCoveredByPaidLeave > 0
-                      ? ` (${slip.halfDaysCoveredByPaidLeave} covered by paid leave)`
+                      ? ` (${slip.halfDaysCoveredByPaidLeave} covered / 0 deduction)`
                       : ''}
                   </p>
                 </div>
@@ -481,7 +483,9 @@ export default function PayslipDocument({
                   <li key={`h-${h.date}`} className="flex justify-between">
                     <span>
                       {formatDisplayDate(h.date)} ·{' '}
-                      {h.coveredByPaidLeave ? 'Paid Leave Covered' : 'Half-Day'}
+                      {h.coveredByPaidLeave
+                        ? 'Half Day (No Deduction)'
+                        : 'Unapproved Half Day'}
                     </span>
                     <span
                       className={

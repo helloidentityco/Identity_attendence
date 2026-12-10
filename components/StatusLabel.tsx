@@ -33,11 +33,32 @@ export function AttendanceStatusLabel({
           <span>Late</span>
         </span>
       );
+    case 'Late Covered':
+      return (
+        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-700 dark:text-teal-300 whitespace-nowrap">
+          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+          <span>Late Covered</span>
+        </span>
+      );
     case 'Half-Day':
       return (
         <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-purple-700 dark:text-purple-400 whitespace-nowrap">
           <Clock className="w-3.5 h-3.5 shrink-0" />
           <span>Half-Day</span>
+        </span>
+      );
+    case 'Paid Half Day':
+      return (
+        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-700 dark:text-sky-400 whitespace-nowrap">
+          <Clock className="w-3.5 h-3.5 shrink-0" />
+          <span>Paid Half Day</span>
+        </span>
+      );
+    case 'Unpaid Half Day':
+      return (
+        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-purple-700 dark:text-purple-400 whitespace-nowrap">
+          <Clock className="w-3.5 h-3.5 shrink-0" />
+          <span>Unpaid Half Day</span>
         </span>
       );
     case 'Paid Leave':

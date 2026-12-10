@@ -272,7 +272,8 @@ export function buildAdjustmentKey(month: string, employeeId: string): string {
 }
 
 /**
- * Counts Mon–Fri working days in the given month excluding configured holidays.
+ * Counts Mon–Sat working days in the given month excluding configured holidays / company off-days.
+ * Only Sunday (dow === 0) is a default weekly off-day.
  */
 export function countCalendarWorkingDays(
   year: number,
@@ -285,7 +286,7 @@ export function countCalendarWorkingDays(
 
   for (let d = 1; d <= daysInMonth; d++) {
     const dow = new Date(Date.UTC(year, monthNumber - 1, d)).getUTCDay();
-    if (dow === 0 || dow === 6) continue;
+    if (dow === 0) continue;
     const iso = `${year}-${String(monthNumber).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
     if (!holidaySet.has(iso)) {
       workingDays += 1;
@@ -349,6 +350,7 @@ export function mapLeaveTypeToCategory(leaveType: LeaveType): LeaveQuotaCategory
       return 'annual';
     case 'Sick Leave':
       return 'sick';
+    case 'Casual Leave':
     case 'Personal Leave':
     case 'Emergency Leave':
     default:
@@ -481,7 +483,7 @@ function expandDateRangeWeekdays(startDate: string, endDate: string): string[] {
     const iso = `${cursor.getUTCFullYear()}-${String(cursor.getUTCMonth() + 1).padStart(2, '0')}-${String(cursor.getUTCDate()).padStart(2, '0')}`;
     allDays.push(iso);
     const dow = cursor.getUTCDay();
-    if (dow !== 0 && dow !== 6) {
+    if (dow !== 0) {
       weekdays.push(iso);
     }
     cursor.setUTCDate(cursor.getUTCDate() + 1);
@@ -500,7 +502,8 @@ export function evaluateEmployeePaidLeaveQuota(
   leaveRequests: LeaveRequest[],
   paidLeaveAttendanceDates: string[],
   quotas: PaidLeaveQuotaPolicy = DEFAULT_PAYROLL_SETTINGS.paidLeaveQuotas,
-  attendanceLeaveTypeByDate: Record<string, LeaveType> = {}
+  attendanceLeaveTypeByDate: Record<string, LeaveType> = {},
+  workedOverrideDates: Set<string> = new Set()
 ): {
   balances: PaidLeaveBalanceSummary;
   withinQuotaDates: string[];
@@ -528,7 +531,11 @@ export function evaluateEmployeePaidLeaveQuota(
     const category = mapLeaveTypeToCategory(req.leaveType);
     const expanded = expandDateRangeWeekdays(req.startDate, req.endDate);
     for (const d of expanded) {
-      if (d.startsWith(yearPrefix) && !dateCategoryMap.has(d)) {
+      if (
+        d.startsWith(yearPrefix) &&
+        !dateCategoryMap.has(d) &&
+        !workedOverrideDates.has(d)
+      ) {
         dateCategoryMap.set(d, category);
       }
     }
@@ -573,6 +580,8 @@ export function evaluateEmployeePaidLeaveQuota(
     a.localeCompare(b)
   );
 
+  let monthlyAutoCasualAllowanceUsed = false;
+
   for (const d of sortedDates) {
     const dateMonth = d.slice(0, 7);
     const category = dateCategoryMap.get(d)!;
@@ -583,7 +592,15 @@ export function evaluateEmployeePaidLeaveQuota(
       const consumedSoFar = usedPrior[category] + usedInMonth[category];
       usedInMonth[category] += 1;
 
-      if (consumedSoFar < safeQuotas[category]) {
+      const isMonthlyCasualAllowance =
+        attendanceLeaveTypeByDate[d] === 'Casual Leave' &&
+        !monthlyAutoCasualAllowanceUsed;
+
+      if (isMonthlyCasualAllowance) {
+        monthlyAutoCasualAllowanceUsed = true;
+        paidInMonth[category] += 1;
+        withinQuotaDates.push(d);
+      } else if (consumedSoFar < safeQuotas[category]) {
         paidInMonth[category] += 1;
         withinQuotaDates.push(d);
       } else {
@@ -701,19 +718,39 @@ export function computeEmployeePayrollSlip(
   }[] = [];
   const rawPaidLeaveDates: string[] = [];
   const attendanceLeaveTypeByDate: Record<string, LeaveType> = {};
+  const workedOverrideDates = new Set<string>();
   const unpaidLeaveDates: string[] = [];
   const absentDates: string[] = [];
   const halfDayDates: {
     date: string;
     coveredByPaidLeave: boolean;
+    isUnapproved?: boolean;
     notes?: string;
   }[] = [];
+  let unapprovedHalfDays = 0;
 
   for (const rec of monthRecords) {
-    totalOvertimeMinutes += Math.max(0, rec.overtimeMinutes ?? 0);
+    const isHalfDayRecord =
+      rec.status === 'Paid Half Day' ||
+      rec.status === 'Unpaid Half Day' ||
+      rec.status === 'Half-Day';
+
+    if (!isHalfDayRecord) {
+      totalOvertimeMinutes += Math.max(0, rec.overtimeMinutes ?? 0);
+    }
+
+    if (
+      rec.status === 'On Time' ||
+      rec.status === 'Late' ||
+      rec.status === 'Late Covered' ||
+      isHalfDayRecord
+    ) {
+      workedOverrideDates.add(rec.date);
+    }
 
     switch (rec.status) {
       case 'On Time':
+      case 'Late Covered':
         onTimeDays += 1;
         break;
       case 'Late': {
@@ -731,13 +768,17 @@ export function computeEmployeePayrollSlip(
         }
         break;
       }
+      case 'Paid Half Day':
+      case 'Unpaid Half Day':
       case 'Half-Day': {
-        const coveredByPaidLeave = Boolean(
-          rec.notes && /paid\s*leave/i.test(rec.notes)
-        );
+        const isUnapproved = rec.isUnapprovedHalfDay === true;
+        if (isUnapproved) {
+          unapprovedHalfDays += 1;
+        }
         halfDayDates.push({
           date: rec.date,
-          coveredByPaidLeave,
+          coveredByPaidLeave: true,
+          isUnapproved,
           notes: rec.notes,
         });
         break;
@@ -764,7 +805,8 @@ export function computeEmployeePayrollSlip(
     leaveRequests,
     rawPaidLeaveDates,
     settings.paidLeaveQuotas,
-    attendanceLeaveTypeByDate
+    attendanceLeaveTypeByDate,
+    workedOverrideDates
   );
 
   const paidLeaveDates = quotaEval.withinQuotaDates;
@@ -772,10 +814,18 @@ export function computeEmployeePayrollSlip(
 
   const lateDays = lateDates.length;
   const halfDays = halfDayDates.length;
+  const isUnapprovedDeductionActive = unapprovedHalfDays >= 2;
+  if (isUnapprovedDeductionActive) {
+    for (const h of halfDayDates) {
+      if (h.isUnapproved) {
+        h.coveredByPaidLeave = false;
+      }
+    }
+  }
   const halfDaysCoveredByPaidLeave = halfDayDates.filter(
     (h) => h.coveredByPaidLeave
   ).length;
-  const halfDaysUnpaid = halfDays - halfDaysCoveredByPaidLeave;
+  const halfDaysUnpaid = isUnapprovedDeductionActive ? unapprovedHalfDays : 0;
   const presentDays = onTimeDays + lateDays + halfDays;
   const paidLeaveDays = paidLeaveDates.length;
   const unpaidLeaveDays = unpaidLeaveDates.length;
