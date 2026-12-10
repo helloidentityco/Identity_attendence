@@ -61,6 +61,7 @@ export default function WorkSchedules() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftStart, setDraftStart] = useState('09:00');
   const [draftEnd, setDraftEnd] = useState('17:00');
+  const [draftGrace, setDraftGrace] = useState('0');
   const [validationError, setValidationError] = useState('');
   const [savedBannerId, setSavedBannerId] = useState<string | null>(null);
 
@@ -159,10 +160,16 @@ export default function WorkSchedules() {
     );
   }, [employees, searchQuery]);
 
-  const startEditing = (empId: string, start: string, end: string) => {
+  const startEditing = (
+    empId: string,
+    start: string,
+    end: string,
+    graceMinutes: number
+  ) => {
     setEditingId(empId);
     setDraftStart(start);
     setDraftEnd(end);
+    setDraftGrace(String(graceMinutes ?? 0));
     setValidationError('');
   };
 
@@ -176,10 +183,27 @@ export default function WorkSchedules() {
       setValidationError('End time must differ from start time.');
       return;
     }
-    const res = await updateEmployeeSchedule(empId, {
-      startTime: draftStart,
-      endTime: draftEnd,
-    });
+    const trimmedGrace = draftGrace.trim();
+    const graceNum = trimmedGrace === '' ? 0 : Number(trimmedGrace);
+    if (
+      !Number.isFinite(graceNum) ||
+      !Number.isInteger(graceNum) ||
+      graceNum < 0 ||
+      graceNum > 180
+    ) {
+      setValidationError(
+        'Grace time must be a whole number between 0 and 180 minutes.'
+      );
+      return;
+    }
+    const res = await updateEmployeeSchedule(
+      empId,
+      {
+        startTime: draftStart,
+        endTime: draftEnd,
+      },
+      graceNum
+    );
     if (!res.ok) {
       setValidationError(res.error ?? 'Failed to save work schedule.');
       return;
@@ -417,6 +441,7 @@ export default function WorkSchedules() {
                 <th className="py-3 px-4">Status</th>
                 <th className="py-3 px-4">Start Time</th>
                 <th className="py-3 px-4">End Time</th>
+                <th className="py-3 px-4">Grace Time (mins)</th>
                 <th className="py-3 px-4">Scheduled Hours</th>
                 <th className="py-3 px-6 text-right">Schedule Controls</th>
               </tr>
@@ -488,6 +513,26 @@ export default function WorkSchedules() {
                         </span>
                       )}
                     </td>
+                    <td className="py-3.5 px-4">
+                      {isEditing ? (
+                        <input
+                          type="number"
+                          min={0}
+                          max={180}
+                          step={1}
+                          aria-label={`Grace time in minutes for ${emp.name}`}
+                          value={draftGrace}
+                          onChange={(e) => setDraftGrace(e.target.value)}
+                          className="w-20 px-2.5 py-1.5 text-xs font-mono tabular-nums bg-white dark:bg-[#000000] text-[#000000] dark:text-white border border-neutral-300 dark:border-[#2A2A2A] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0023BC]"
+                        />
+                      ) : (
+                        <span className="font-mono text-xs text-neutral-700 dark:text-neutral-300 tabular-nums">
+                          {emp.graceMinutes > 0
+                            ? `${emp.graceMinutes}m`
+                            : '0m'}
+                        </span>
+                      )}
+                    </td>
                     <td className="py-3.5 px-4 font-mono text-xs text-neutral-700 dark:text-neutral-300 tabular-nums whitespace-nowrap">
                       {scheduledHours > 0
                         ? formatHoursDuration(scheduledHours)
@@ -549,7 +594,8 @@ export default function WorkSchedules() {
                               startEditing(
                                 emp.id,
                                 emp.schedule.startTime,
-                                emp.schedule.endTime
+                                emp.schedule.endTime,
+                                emp.graceMinutes
                               )
                             }
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#000000] dark:text-neutral-200 bg-white dark:bg-[#141414] border border-neutral-200 dark:border-[#2A2A2A] rounded-lg hover:bg-neutral-50 dark:hover:bg-[#1E1E1E] transition-colors whitespace-nowrap"

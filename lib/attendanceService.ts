@@ -9,6 +9,7 @@ import {
 } from '@/db';
 import {
   addDaysToIsoDate,
+  computeArrivalLateMinutes,
   computeLateOffsetAndOvertime,
   getKarachiTodayIso,
   isValidHHMM,
@@ -222,7 +223,7 @@ export async function performCheckIn(params: {
     Number.isFinite(params.graceMinutes) &&
     params.graceMinutes >= 0
       ? Math.floor(params.graceMinutes)
-      : 0;
+      : Math.max(0, Math.floor(employee.graceMinutes ?? 0));
 
   const [existing] = await db
     .select()
@@ -268,13 +269,12 @@ export async function performCheckIn(params: {
     employee.shiftEnd
   );
 
-  const diffMins = Math.max(
-    0,
-    Math.floor((checkInAt.getTime() - shiftStartAt.getTime()) / 60000)
+  const lateMinutes = computeArrivalLateMinutes(
+    checkInAt,
+    shiftStartAt,
+    graceMinutes
   );
-  const isLate = diffMins > graceMinutes;
-  const lateMinutes = isLate ? diffMins : 0;
-  const dbStatus = isLate ? 'late' : 'on_time';
+  const dbStatus = lateMinutes > 0 ? 'late' : 'on_time';
 
   const isLeaveOverride = Boolean(
     existing &&

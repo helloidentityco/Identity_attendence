@@ -95,6 +95,7 @@ export async function PATCH(
       designation?: unknown;
       monthlyBaseSalary?: unknown;
       schedule?: { startTime?: unknown; endTime?: unknown };
+      graceMinutes?: unknown;
       status?: unknown;
       joinDate?: unknown;
       avatarUrl?: unknown;
@@ -209,6 +210,24 @@ export async function PATCH(
       }
       nextValues.shiftStart = startTime;
       nextValues.shiftEnd = endTime;
+    }
+
+    if (body.graceMinutes !== undefined) {
+      if (
+        typeof body.graceMinutes !== 'number' ||
+        !Number.isInteger(body.graceMinutes) ||
+        body.graceMinutes < 0 ||
+        body.graceMinutes > 180
+      ) {
+        return jsonNoStore(
+          {
+            error:
+              'Check-in grace time must be a whole number between 0 and 180 minutes.',
+          },
+          400
+        );
+      }
+      nextValues.graceMinutes = body.graceMinutes;
     }
 
     if (body.status !== undefined) {

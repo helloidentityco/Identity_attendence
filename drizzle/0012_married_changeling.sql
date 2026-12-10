@@ -1,0 +1,2 @@
+ALTER TABLE "users" ADD COLUMN "grace_minutes" integer DEFAULT 0 NOT NULL;--> statement-breakpoint
+ALTER TABLE "users" ADD CONSTRAINT "users_grace_minutes_range" CHECK ("users"."grace_minutes" >= 0 AND "users"."grace_minutes" <= 180);

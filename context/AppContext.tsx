@@ -48,6 +48,7 @@ export interface NewEmployeeInput {
   designation: string;
   monthlyBaseSalary: number;
   schedule: WorkSchedule;
+  graceMinutes?: number;
   status: Employee['status'];
   joinDate: string;
   avatarUrl?: string | null;
@@ -177,7 +178,8 @@ interface AppContextValue {
   uploadEmployeeAvatar: (file: File) => Promise<AvatarUploadResult>;
   updateEmployeeSchedule: (
     id: string,
-    schedule: WorkSchedule
+    schedule: WorkSchedule,
+    graceMinutes?: number
   ) => Promise<AuthActionResult>;
   checkIn: (
     employeeId: string,
@@ -1241,8 +1243,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
 
   const updateEmployeeSchedule = useCallback(
-    async (id: string, schedule: WorkSchedule): Promise<AuthActionResult> => {
-      return updateEmployee(id, { schedule });
+    async (
+      id: string,
+      schedule: WorkSchedule,
+      graceMinutes?: number
+    ): Promise<AuthActionResult> => {
+      return updateEmployee(id, {
+        schedule,
+        ...(graceMinutes !== undefined ? { graceMinutes } : {}),
+      });
     },
     [updateEmployee]
   );

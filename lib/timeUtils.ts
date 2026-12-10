@@ -272,6 +272,7 @@ export function computeManualPresentPreview(params: {
   checkOutTime: string;
   shiftStart: string;
   shiftEnd: string;
+  graceMinutes?: number;
 }): {
   lateMinutes: number;
   lateOffsetMinutes: number;
@@ -292,7 +293,12 @@ export function computeManualPresentPreview(params: {
   const overtimeStartMins = Math.max(24 * 60, endMins);
 
   const inMins = timeToMinutes(params.checkInTime);
-  const lateMinutes = Math.max(0, inMins - startMins);
+  const grace =
+    typeof params.graceMinutes === 'number' && Number.isFinite(params.graceMinutes)
+      ? Math.max(0, Math.floor(params.graceMinutes))
+      : 0;
+  const rawLateMinutes = Math.max(0, inMins - startMins);
+  const lateMinutes = rawLateMinutes <= grace ? 0 : rawLateMinutes;
 
   let extraMinutes = 0;
   if (params.checkOutTime) {
@@ -307,7 +313,10 @@ export function computeManualPresentPreview(params: {
   const effectiveLateMinutes = Math.max(0, lateMinutes - lateOffsetMinutes);
   const overtimeMinutes = Math.max(0, extraMinutes - lateOffsetMinutes);
 
-  let label = 'On Time · 0 mins late';
+  let label =
+    rawLateMinutes > 0 && grace > 0
+      ? `On Time · 0 mins late (within ${grace}m grace)`
+      : 'On Time · 0 mins late';
   if (lateMinutes > 0 && effectiveLateMinutes === 0) {
     label =
       overtimeMinutes > 0
@@ -319,7 +328,10 @@ export function computeManualPresentPreview(params: {
         ? `Late · ${effectiveLateMinutes} mins late (${lateOffsetMinutes}m covered)`
         : `Late · ${effectiveLateMinutes} ${effectiveLateMinutes === 1 ? 'min' : 'mins'} late`;
   } else if (overtimeMinutes > 0) {
-    label = `On Time · +${overtimeMinutes}m OT`;
+    label =
+      rawLateMinutes > 0 && grace > 0
+        ? `On Time · +${overtimeMinutes}m OT (within ${grace}m grace)`
+        : `On Time · +${overtimeMinutes}m OT`;
   }
 
   return {

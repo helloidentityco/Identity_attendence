@@ -1,6 +1,7 @@
 import { and, desc, eq, gte, lte, type SQL } from 'drizzle-orm';
 import { attendanceLogs, db, users } from '@/db';
 import {
+  computeArrivalLateMinutes,
   computeLateOffsetAndOvertime,
   isValidHHMM,
   isValidIsoDate,
@@ -368,10 +369,11 @@ export async function POST(request: Request) {
         scheduledEnd
       );
 
-      // Evaluate lateness strictly from checkInAt vs shiftStartAt (never force on_time for late times)
-      lateMinutes = Math.max(
-        0,
-        Math.floor((checkInAt.getTime() - shiftStartAt.getTime()) / 60000)
+      // Evaluate lateness from checkInAt vs shiftStartAt with per-employee graceMinutes applied
+      lateMinutes = computeArrivalLateMinutes(
+        checkInAt,
+        shiftStartAt,
+        employee.graceMinutes ?? 0
       );
       dbStatus = lateMinutes > 0 ? 'late' : 'on_time';
 

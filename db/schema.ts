@@ -104,6 +104,8 @@ export const users = pgTable(
       .default('09:00'),
     /** 24-hour HH:mm shift end in Asia/Karachi */
     shiftEnd: varchar('shift_end', { length: 5 }).notNull().default('17:00'),
+    /** Per-employee check-in grace period in minutes (0 to 180) */
+    graceMinutes: integer('grace_minutes').notNull().default(0),
     /** YYYY-MM-DD in Asia/Karachi */
     joinDate: date('join_date', { mode: 'string' }).notNull(),
     avatarUrl: text('avatar_url'),
@@ -130,6 +132,10 @@ export const users = pgTable(
     check(
       'users_shift_end_format',
       sql`${table.shiftEnd} ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$'`
+    ),
+    check(
+      'users_grace_minutes_range',
+      sql`${table.graceMinutes} >= 0 AND ${table.graceMinutes} <= 180`
     ),
   ]
 );

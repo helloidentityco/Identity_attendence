@@ -1,6 +1,7 @@
 import { eq } from 'drizzle-orm';
-import { attendanceLogs, db } from '@/db';
+import { attendanceLogs, db, users } from '@/db';
 import {
+  computeArrivalLateMinutes,
   computeLateOffsetAndOvertime,
   isValidHHMM,
   isValidUuid,
@@ -51,6 +52,13 @@ export async function PATCH(
     if (!existing) {
       return jsonNoStore({ error: 'Attendance record not found.' }, 404);
     }
+
+    const [employeeRow] = await db
+      .select({ graceMinutes: users.graceMinutes })
+      .from(users)
+      .where(eq(users.id, existing.employeeId))
+      .limit(1);
+    const employeeGraceMinutes = Math.max(0, employeeRow?.graceMinutes ?? 0);
 
     const body = (await request.json().catch(() => null)) as {
       status?: unknown;
@@ -198,11 +206,10 @@ export async function PATCH(
         );
 
         if (nextCheckInAt) {
-          nextLateMinutes = Math.max(
-            0,
-            Math.floor(
-              (nextCheckInAt.getTime() - shiftStartAt.getTime()) / 60000
-            )
+          nextLateMinutes = computeArrivalLateMinutes(
+            nextCheckInAt,
+            shiftStartAt,
+            employeeGraceMinutes
           );
           nextDbStatus = nextLateMinutes > 0 ? 'late' : 'on_time';
         } else {

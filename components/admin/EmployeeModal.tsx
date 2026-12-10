@@ -3,7 +3,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { Eye, EyeOff, Trash2, Upload, X } from 'lucide-react';
 import { Employee, EmployeeStatus } from '@/types';
-import { formatLocalDate, timeToMinutes } from '@/lib/timeUtils';
+import { formatLocalDate, formatTime12, timeToMinutes } from '@/lib/timeUtils';
 import {
   AuthActionResult,
   NewEmployeeInput,
@@ -89,6 +89,9 @@ export default function EmployeeModal({
   );
   const [endTime, setEndTime] = useState(
     editingEmployee?.schedule.endTime ?? '17:00'
+  );
+  const [graceMinutesInput, setGraceMinutesInput] = useState(
+    String(editingEmployee?.graceMinutes ?? 0)
   );
   const [status, setStatus] = useState<EmployeeStatus>(
     editingEmployee?.status ?? 'Active'
@@ -193,6 +196,20 @@ export default function EmployeeModal({
       return;
     }
 
+    const trimmedGrace = graceMinutesInput.trim();
+    const graceNum = trimmedGrace === '' ? 0 : Number(trimmedGrace);
+    if (
+      !Number.isFinite(graceNum) ||
+      !Number.isInteger(graceNum) ||
+      graceNum < 0 ||
+      graceNum > 180
+    ) {
+      setError(
+        'Check-in grace time must be a whole number between 0 and 180 minutes.'
+      );
+      return;
+    }
+
     const cleanSalary = Math.round((salaryNum + Number.EPSILON) * 100) / 100;
 
     setError('');
@@ -206,6 +223,7 @@ export default function EmployeeModal({
           designation: trimmedDesignation,
           monthlyBaseSalary: cleanSalary,
           schedule: { startTime, endTime },
+          graceMinutes: graceNum,
           status,
           joinDate,
           avatarUrl,
@@ -491,6 +509,41 @@ export default function EmployeeModal({
                   className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white dark:bg-[#000000] text-[#000000] dark:text-white border border-neutral-300 dark:border-[#2A2A2A] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0023BC] [color-scheme:light] dark:[color-scheme:dark]"
                 />
               </div>
+            </div>
+            <div className="mt-3">
+              <label
+                htmlFor="employee-grace-minutes"
+                className="block text-xs text-neutral-500 dark:text-neutral-400 mb-1"
+              >
+                Check-In Grace Time (mins)
+              </label>
+              <input
+                id="employee-grace-minutes"
+                type="number"
+                min={0}
+                max={180}
+                step={1}
+                value={graceMinutesInput}
+                onChange={(e) => setGraceMinutesInput(e.target.value)}
+                className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white dark:bg-[#000000] text-[#000000] dark:text-white border border-neutral-300 dark:border-[#2A2A2A] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0023BC]"
+              />
+              {(() => {
+                const parsed = Number(graceMinutesInput.trim());
+                const grace =
+                  Number.isFinite(parsed) && parsed >= 0
+                    ? Math.min(180, Math.floor(parsed))
+                    : 0;
+                const cutoffMins =
+                  (timeToMinutes(startTime) + grace) % (24 * 60);
+                const cutoffHHMM = `${String(Math.floor(cutoffMins / 60)).padStart(2, '0')}:${String(cutoffMins % 60).padStart(2, '0')}`;
+                return (
+                  <p className="mt-1 text-[11px] text-neutral-500 dark:text-neutral-400">
+                    {grace > 0
+                      ? `Late starts after ${formatTime12(cutoffHHMM)} (${grace} ${grace === 1 ? 'min' : 'mins'} grace)`
+                      : `No grace period — late starts right after ${formatTime12(startTime)}`}
+                  </p>
+                );
+              })()}
             </div>
           </div>
 

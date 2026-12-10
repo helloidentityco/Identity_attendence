@@ -50,6 +50,7 @@ export interface Employee {
   designation: string;
   monthlyBaseSalary: number;
   schedule: WorkSchedule;
+  graceMinutes: number;
   status: EmployeeStatus;
   joinDate: string;
   avatarColor: string;
@@ -146,6 +147,7 @@ export type CurrentUser =
       employeeId: string;
       email: string;
       name: string;
+      graceMinutes: number;
     }
   | {
       role: 'manager';

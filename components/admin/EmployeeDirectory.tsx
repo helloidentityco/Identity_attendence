@@ -268,9 +268,16 @@ export default function EmployeeDirectory() {
                       </div>
                     </td>
                     <td className="py-3.5 px-4 font-mono text-xs text-neutral-700 dark:text-neutral-300 tabular-nums whitespace-nowrap">
-                      {formatShiftRange(
-                        emp.schedule.startTime,
-                        emp.schedule.endTime
+                      <div>
+                        {formatShiftRange(
+                          emp.schedule.startTime,
+                          emp.schedule.endTime
+                        )}
+                      </div>
+                      {emp.graceMinutes > 0 && (
+                        <div className="text-[11px] text-[#0023BC] dark:text-[#B8F00F] font-medium mt-0.5">
+                          +{emp.graceMinutes}m grace
+                        </div>
                       )}
                     </td>
                     <td className="py-3.5 px-4 text-right font-mono text-sm font-semibold text-[#000000] dark:text-white tabular-nums whitespace-nowrap">

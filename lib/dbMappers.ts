@@ -170,6 +170,25 @@ export function computeHoursWorkedFromTimestamps(
 }
 
 /**
+ * Computes arrival late minutes with per-employee grace time applied.
+ * Returns 0 if raw arrival delay <= graceMinutes; otherwise returns rawLateMinutes.
+ */
+export function computeArrivalLateMinutes(
+  checkInAt: Date,
+  shiftStartAt: Date,
+  graceMinutes = 0
+): number {
+  const grace = Number.isFinite(graceMinutes)
+    ? Math.max(0, Math.floor(graceMinutes))
+    : 0;
+  const rawLateMinutes = Math.max(
+    0,
+    Math.floor((checkInAt.getTime() - shiftStartAt.getTime()) / 60000)
+  );
+  return rawLateMinutes <= grace ? 0 : rawLateMinutes;
+}
+
+/**
  * Applies post-midnight (12:00 AM PKT+) minutes — or post-shiftEndAt if shift ends
  * after midnight — to cover check-in lateness first, then credits remaining minutes as overtime.
  */
@@ -283,6 +302,7 @@ export function mapDbUserToCurrentUser(row: UserRecord): CurrentUser {
     employeeId: row.id,
     email: row.email,
     name: row.name,
+    graceMinutes: row.graceMinutes ?? 0,
   };
 }
 
@@ -305,6 +325,7 @@ export function mapDbUserToEmployee(
       startTime: row.shiftStart,
       endTime: row.shiftEnd,
     },
+    graceMinutes: row.graceMinutes ?? 0,
     status: row.isActive ? 'Active' : 'Inactive',
     joinDate: row.joinDate,
     avatarColor: row.avatarColor,

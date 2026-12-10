@@ -181,6 +181,9 @@ export default function EmployeeDashboard({
               activeEmployee.schedule.startTime,
               activeEmployee.schedule.endTime
             )}
+            {activeEmployee.graceMinutes > 0
+              ? ` · ${activeEmployee.graceMinutes}m grace`
+              : ''}
           </p>
         </div>
       </div>

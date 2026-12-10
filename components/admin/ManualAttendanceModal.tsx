@@ -156,6 +156,7 @@ export default function ManualAttendanceModal({
       checkOutTime,
       shiftStart,
       shiftEnd,
+      graceMinutes: selectedEmployee?.graceMinutes ?? 0,
     });
   }, [checkInTime, checkOutTime, selectedEmployee]);
 
@@ -439,6 +440,9 @@ export default function ManualAttendanceModal({
                     selectedEmployee.schedule.startTime,
                     selectedEmployee.schedule.endTime
                   )}
+                  {selectedEmployee.graceMinutes > 0
+                    ? ` · ${selectedEmployee.graceMinutes}m grace`
+                    : ''}
                 </strong>
               </span>
               <span className="text-neutral-500 dark:text-neutral-400">

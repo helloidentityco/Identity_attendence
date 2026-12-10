@@ -69,6 +69,7 @@ export async function POST(request: Request) {
       designation?: unknown;
       monthlyBaseSalary?: unknown;
       schedule?: { startTime?: unknown; endTime?: unknown };
+      graceMinutes?: unknown;
       status?: unknown;
       joinDate?: unknown;
       avatarUrl?: unknown;
@@ -98,6 +99,24 @@ export async function POST(request: Request) {
       typeof body.schedule?.endTime === 'string'
         ? body.schedule.endTime.trim()
         : '17:00';
+    let graceMinutes = 0;
+    if (body.graceMinutes !== undefined) {
+      if (
+        typeof body.graceMinutes !== 'number' ||
+        !Number.isInteger(body.graceMinutes) ||
+        body.graceMinutes < 0 ||
+        body.graceMinutes > 180
+      ) {
+        return jsonNoStore(
+          {
+            error:
+              'Check-in grace time must be a whole number between 0 and 180 minutes.',
+          },
+          400
+        );
+      }
+      graceMinutes = body.graceMinutes;
+    }
     const isActive = body.status !== 'Inactive';
     const joinDate =
       typeof body.joinDate === 'string' && isValidIsoDate(body.joinDate.trim())
@@ -209,6 +228,7 @@ export async function POST(request: Request) {
         monthlyBaseSalary: salaryFormatted,
         shiftStart: startTime,
         shiftEnd: endTime,
+        graceMinutes,
         joinDate,
         avatarColor,
         avatarUrl,
