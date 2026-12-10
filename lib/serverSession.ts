@@ -8,7 +8,7 @@ const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
 
 export interface SessionTokenPayload {
   sub: string;
-  role: 'admin' | 'employee';
+  role: 'admin' | 'employee' | 'manager';
   iat: number;
   exp: number;
 }
@@ -65,7 +65,7 @@ const JWT_HEADER_B64 = base64UrlEncode(
 
 export function createSessionToken(params: {
   userId: string;
-  role: 'admin' | 'employee';
+  role: 'admin' | 'employee' | 'manager';
 }): string {
   const nowSec = Math.floor(Date.now() / 1000);
   const payload: SessionTokenPayload = {
@@ -120,7 +120,9 @@ export function verifySessionToken(token: string): SessionTokenPayload | null {
     if (
       !decoded ||
       typeof decoded.sub !== 'string' ||
-      (decoded.role !== 'admin' && decoded.role !== 'employee') ||
+      (decoded.role !== 'admin' &&
+        decoded.role !== 'employee' &&
+        decoded.role !== 'manager') ||
       typeof decoded.exp !== 'number' ||
       typeof decoded.iat !== 'number'
     ) {
@@ -312,21 +314,56 @@ export async function requireSession(
   return { user };
 }
 
-export async function requireAdmin(
+export async function requireRoles(
   request: Request,
-  options?: { checkCsrf?: boolean }
+  allowedRoles: readonly ('admin' | 'employee' | 'manager')[],
+  options?: { checkCsrf?: boolean },
+  forbiddenMessage: string = 'Forbidden: insufficient permissions.'
 ): Promise<{ user: UserRecord; response?: never } | { user?: never; response: NextResponse }> {
   const auth = await requireSession(request, options);
   if (auth.response) return auth;
 
-  if (auth.user.role !== 'admin') {
+  if (!allowedRoles.includes(auth.user.role)) {
     return {
-      response: jsonNoStore(
-        { error: 'Forbidden: administrator privileges required.' },
-        403
-      ),
+      response: jsonNoStore({ error: forbiddenMessage }, 403),
     };
   }
 
   return { user: auth.user };
+}
+
+export async function requireAdmin(
+  request: Request,
+  options?: { checkCsrf?: boolean }
+): Promise<{ user: UserRecord; response?: never } | { user?: never; response: NextResponse }> {
+  return requireRoles(
+    request,
+    ['admin'],
+    options,
+    'Forbidden: administrator privileges required.'
+  );
+}
+
+export async function requireExpenseAccess(
+  request: Request,
+  options?: { checkCsrf?: boolean }
+): Promise<{ user: UserRecord; response?: never } | { user?: never; response: NextResponse }> {
+  return requireRoles(
+    request,
+    ['admin', 'manager'],
+    options,
+    'Forbidden: administrator or manager access required for Daily Expenses.'
+  );
+}
+
+export async function requireHrAccess(
+  request: Request,
+  options?: { checkCsrf?: boolean }
+): Promise<{ user: UserRecord; response?: never } | { user?: never; response: NextResponse }> {
+  return requireRoles(
+    request,
+    ['admin', 'employee'],
+    options,
+    'Forbidden: manager accounts only have access to Daily Expenses.'
+  );
 }

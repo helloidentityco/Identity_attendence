@@ -7,14 +7,14 @@ import {
   mapDbLeaveToUi,
   mapUiLeaveTypeToDb,
 } from '@/lib/dbMappers';
-import { jsonNoStore, requireSession } from '@/lib/serverSession';
+import { jsonNoStore, requireHrAccess } from '@/lib/serverSession';
 import { LeaveType } from '@/types';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: Request) {
   try {
-    const auth = await requireSession(request);
+    const auth = await requireHrAccess(request);
     if (auth.response) return auth.response;
     const sessionUser = auth.user;
 
@@ -49,7 +49,7 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const auth = await requireSession(request, { checkCsrf: true });
+    const auth = await requireHrAccess(request, { checkCsrf: true });
     if (auth.response) return auth.response;
     const actor = auth.user;
 

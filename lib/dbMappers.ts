@@ -270,6 +270,14 @@ export function mapDbUserToCurrentUser(row: UserRecord): CurrentUser {
       name: row.name || 'HR Administrator',
     };
   }
+  if (row.role === 'manager') {
+    return {
+      role: 'manager',
+      managerId: row.id,
+      email: row.email,
+      name: row.name || 'Office Manager',
+    };
+  }
   return {
     role: 'employee',
     employeeId: row.id,

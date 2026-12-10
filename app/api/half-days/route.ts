@@ -5,13 +5,13 @@ import {
   isValidIsoDate,
   mapDbHalfDayToUi,
 } from '@/lib/dbMappers';
-import { jsonNoStore, requireSession } from '@/lib/serverSession';
+import { jsonNoStore, requireHrAccess, requireSession } from '@/lib/serverSession';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: Request) {
   try {
-    const auth = await requireSession(request);
+    const auth = await requireHrAccess(request);
     if (auth.response) return auth.response;
     const sessionUser = auth.user;
 

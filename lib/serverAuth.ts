@@ -13,7 +13,7 @@ import {
   verifyMutationOrigin,
 } from '@/lib/serverSession';
 
-export type PortalLoginRole = 'admin' | 'employee';
+export type PortalLoginRole = 'admin' | 'employee' | 'manager';
 
 /**
  * Shared server-side login handler for:
@@ -49,11 +49,15 @@ export async function handleRoleLogin(
     const password = typeof body.password === 'string' ? body.password : '';
     const requestedRole: PortalLoginRole | null =
       enforcedRole ??
-      (body.role === 'admin' || body.role === 'employee' ? body.role : null);
+      (body.role === 'admin' ||
+      body.role === 'employee' ||
+      body.role === 'manager'
+        ? body.role
+        : null);
 
     if (!requestedRole) {
       return jsonNoStore(
-        { error: 'Portal role must be either "admin" or "employee".' },
+        { error: 'Portal role must be "admin", "employee", or "manager".' },
         400
       );
     }
@@ -64,7 +68,9 @@ export async function handleRoleLogin(
           error:
             requestedRole === 'admin'
               ? 'Please enter both administrator email/username and password.'
-              : 'Please enter both your employee email and password.',
+              : requestedRole === 'manager'
+                ? 'Please enter both manager email and password.'
+                : 'Please enter both your employee email and password.',
         },
         400
       );
@@ -95,7 +101,9 @@ export async function handleRoleLogin(
           error:
             requestedRole === 'admin'
               ? 'Invalid administrator email/username or password.'
-              : 'Invalid employee email or password.',
+              : requestedRole === 'manager'
+                ? 'Invalid manager email or password.'
+                : 'Invalid employee email or password.',
         },
         401
       );

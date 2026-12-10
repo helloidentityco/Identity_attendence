@@ -27,6 +27,7 @@ import {
 } from '@/lib/timeUtils';
 import { AttendanceStatusLabel } from '@/components/StatusLabel';
 import ManualAttendanceModal from '@/components/admin/ManualAttendanceModal';
+import AdminExpenseAnalytics from '@/components/admin/AdminExpenseAnalytics';
 
 export default function AdminOverview({
   onNavigate,
@@ -396,6 +397,9 @@ export default function AdminOverview({
           </table>
         </div>
       </section>
+
+      {/* Office Budget & Expense Analytics */}
+      <AdminExpenseAnalytics onManageExpenses={() => onNavigate('expenses')} />
 
       {modalTarget && (
         <ManualAttendanceModal

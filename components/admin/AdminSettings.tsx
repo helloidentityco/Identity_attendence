@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
 import { formatDisplayDate } from '@/lib/timeUtils';
+import ManagerAccountsCard from '@/components/admin/ManagerAccountsCard';
 
 export default function AdminSettings() {
   const {
@@ -310,6 +311,9 @@ export default function AdminSettings() {
           </div>
         </section>
       </div>
+
+      {/* Office Manager Accounts (Daily Expense Access Only) */}
+      <ManagerAccountsCard />
     </div>
   );
 }

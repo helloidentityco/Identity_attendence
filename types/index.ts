@@ -1,4 +1,4 @@
-export type UserRole = 'admin' | 'employee';
+export type UserRole = 'admin' | 'employee' | 'manager';
 
 export type EmployeeStatus = 'Active' | 'Inactive';
 
@@ -146,6 +146,12 @@ export type CurrentUser =
       employeeId: string;
       email: string;
       name: string;
+    }
+  | {
+      role: 'manager';
+      managerId: string;
+      email: string;
+      name: string;
     };
 
 export interface AdminCredentialState {
@@ -174,6 +180,7 @@ export type AdminSection =
   | 'attendance'
   | 'leaves'
   | 'payroll'
+  | 'expenses'
   | 'settings';
 
 export type EmployeeSection =
@@ -181,6 +188,72 @@ export type EmployeeSection =
   | 'history'
   | 'leave'
   | 'half-days';
+
+export type ManagerSection = 'expenses';
+
+export interface ManagerAccount {
+  id: string;
+  name: string;
+  email: string;
+  isActive: boolean;
+  createdAt: string;
+}
+
+export interface ExpenseCategory {
+  id: string;
+  name: string;
+  createdAt: string;
+  usageCount: number;
+}
+
+export interface BudgetRecharge {
+  id: string;
+  rechargeDate: string;
+  amount: number;
+  note?: string;
+  createdBy: string | null;
+  createdByName: string;
+  createdAt: string;
+}
+
+export interface DailyExpense {
+  id: string;
+  expenseDate: string;
+  categoryId: string;
+  categoryName: string;
+  amount: number;
+  description?: string;
+  createdBy: string | null;
+  createdByName: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ExpenseCategoryBreakdown {
+  categoryId: string;
+  categoryName: string;
+  totalAmount: number;
+  percentage: number;
+  count: number;
+}
+
+export interface ExpenseSummaryResponse {
+  overall: {
+    totalRecharged: number;
+    totalSpent: number;
+    remainingBudget: number;
+  };
+  period: {
+    month: string;
+    totalRecharged: number;
+    totalSpent: number;
+    netChange: number;
+    expenseCount: number;
+    rechargeCount: number;
+  };
+  topCategory: ExpenseCategoryBreakdown | null;
+  categoryBreakdown: ExpenseCategoryBreakdown[];
+}
 
 export interface LateMilestone {
   threshold: number;

@@ -8,7 +8,7 @@ import {
   isValidIsoDate,
   mapDbUserToEmployee,
 } from '@/lib/dbMappers';
-import { jsonNoStore, requireAdmin, requireSession } from '@/lib/serverSession';
+import { jsonNoStore, requireAdmin, requireHrAccess } from '@/lib/serverSession';
 import { timeToMinutes } from '@/lib/timeUtils';
 
 export const dynamic = 'force-dynamic';
@@ -22,7 +22,7 @@ const AVATAR_TONES = [
 
 export async function GET(request: Request) {
   try {
-    const auth = await requireSession(request);
+    const auth = await requireHrAccess(request);
     if (auth.response) return auth.response;
     const sessionUser = auth.user;
 

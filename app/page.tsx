@@ -14,6 +14,7 @@ import AdminAttendanceLog from '@/components/admin/AdminAttendanceLog';
 import LeaveManagement from '@/components/admin/LeaveManagement';
 import PayrollManagement from '@/components/admin/PayrollManagement';
 import AdminSettings from '@/components/admin/AdminSettings';
+import DailyExpenses from '@/components/expenses/DailyExpenses';
 import EmployeeDashboard from '@/components/employee/EmployeeDashboard';
 import MyAttendanceHistory from '@/components/employee/MyAttendanceHistory';
 import MyLeaveRequests from '@/components/employee/MyLeaveRequests';
@@ -62,7 +63,34 @@ function AdminWorkspace({
         {adminSection === 'attendance' && <AdminAttendanceLog />}
         {adminSection === 'leaves' && <LeaveManagement />}
         {adminSection === 'payroll' && <PayrollManagement />}
+        {adminSection === 'expenses' && <DailyExpenses />}
         {adminSection === 'settings' && <AdminSettings />}
+      </motion.div>
+    </PortalShell>
+  );
+}
+
+function ManagerWorkspace() {
+  const { currentUser } = useApp();
+
+  // Strict authorization guard: Manager views never render unless verified manager
+  if (currentUser?.role !== 'manager') {
+    return null;
+  }
+
+  return (
+    <PortalShell
+      mode="manager"
+      managerSection="expenses"
+      setManagerSection={() => {}}
+    >
+      <motion.div
+        key="manager-expenses"
+        initial={{ opacity: 0, y: 4 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+      >
+        <DailyExpenses />
       </motion.div>
     </PortalShell>
   );
@@ -275,6 +303,10 @@ export default function HomePage() {
 
   if (currentUser.role === 'admin') {
     return <AdminWorkspace />;
+  }
+
+  if (currentUser.role === 'manager') {
+    return <ManagerWorkspace />;
   }
 
   return (

@@ -20,7 +20,11 @@ import {
 // PostgreSQL Enums
 // ---------------------------------------------------------------------------
 
-export const userRoleEnum = pgEnum('user_role', ['admin', 'employee']);
+export const userRoleEnum = pgEnum('user_role', [
+  'admin',
+  'employee',
+  'manager',
+]);
 
 export const attendanceStatusEnum = pgEnum('attendance_status', [
   'on_time',
@@ -499,6 +503,73 @@ export const companyOffDays = pgTable(
 );
 
 // ---------------------------------------------------------------------------
+// 10. Expense Management (Categories, Budget Recharges, Daily Expenses)
+// ---------------------------------------------------------------------------
+
+export const expenseCategories = pgTable('expense_categories', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  name: text('name').notNull().unique(),
+  createdBy: uuid('created_by').references(() => users.id, {
+    onDelete: 'set null',
+  }),
+  createdAt: timestamp('created_at', { withTimezone: true })
+    .defaultNow()
+    .notNull(),
+});
+
+export const budgetRecharges = pgTable(
+  'budget_recharges',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    /** Calendar date YYYY-MM-DD in Asia/Karachi */
+    rechargeDate: date('recharge_date', { mode: 'string' }).notNull(),
+    amount: numeric('amount', { precision: 12, scale: 2 }).notNull(),
+    note: text('note'),
+    createdBy: uuid('created_by').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index('budget_recharges_date_idx').on(table.rechargeDate),
+    check('budget_recharge_amount_positive', sql`${table.amount} > 0`),
+  ]
+);
+
+export const dailyExpenses = pgTable(
+  'daily_expenses',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    /** Calendar date YYYY-MM-DD in Asia/Karachi */
+    expenseDate: date('expense_date', { mode: 'string' }).notNull(),
+    categoryId: uuid('category_id')
+      .notNull()
+      .references(() => expenseCategories.id, { onDelete: 'restrict' }),
+    amount: numeric('amount', { precision: 12, scale: 2 }).notNull(),
+    description: text('description'),
+    createdBy: uuid('created_by').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index('daily_expenses_date_idx').on(table.expenseDate),
+    index('daily_expenses_category_date_idx').on(
+      table.categoryId,
+      table.expenseDate
+    ),
+    check('daily_expense_amount_positive', sql`${table.amount} > 0`),
+  ]
+);
+
+// ---------------------------------------------------------------------------
 // Drizzle Relations
 // ---------------------------------------------------------------------------
 
@@ -623,6 +694,47 @@ export type CompanyOffDayRecord = typeof companyOffDays.$inferSelect;
 export type NewCompanyOffDayRecord = typeof companyOffDays.$inferInsert;
 export type CompanyOffDayType =
   (typeof companyOffDayTypeEnum.enumValues)[number];
+
+export const expenseCategoriesRelations = relations(
+  expenseCategories,
+  ({ one, many }) => ({
+    creator: one(users, {
+      fields: [expenseCategories.createdBy],
+      references: [users.id],
+    }),
+    expenses: many(dailyExpenses),
+  })
+);
+
+export const budgetRechargesRelations = relations(
+  budgetRecharges,
+  ({ one }) => ({
+    creator: one(users, {
+      fields: [budgetRecharges.createdBy],
+      references: [users.id],
+    }),
+  })
+);
+
+export const dailyExpensesRelations = relations(dailyExpenses, ({ one }) => ({
+  category: one(expenseCategories, {
+    fields: [dailyExpenses.categoryId],
+    references: [expenseCategories.id],
+  }),
+  creator: one(users, {
+    fields: [dailyExpenses.createdBy],
+    references: [users.id],
+  }),
+}));
+
+export type ExpenseCategoryRecord = typeof expenseCategories.$inferSelect;
+export type NewExpenseCategoryRecord = typeof expenseCategories.$inferInsert;
+
+export type BudgetRechargeRecord = typeof budgetRecharges.$inferSelect;
+export type NewBudgetRechargeRecord = typeof budgetRecharges.$inferInsert;
+
+export type DailyExpenseRecord = typeof dailyExpenses.$inferSelect;
+export type NewDailyExpenseRecord = typeof dailyExpenses.$inferInsert;
 
 export type AttendanceLogRecord = typeof attendanceLogs.$inferSelect;
 export type NewAttendanceLogRecord = typeof attendanceLogs.$inferInsert;

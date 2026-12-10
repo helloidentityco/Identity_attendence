@@ -7,7 +7,7 @@ import {
   resolveCheckoutTimestamp,
   toKarachiTimestamp,
 } from '@/lib/dbMappers';
-import { jsonNoStore, requireAdmin, requireSession } from '@/lib/serverSession';
+import { jsonNoStore, requireAdmin, requireHrAccess } from '@/lib/serverSession';
 import { LeaveStatus } from '@/types';
 
 export const dynamic = 'force-dynamic';
@@ -226,7 +226,7 @@ export async function DELETE(
   context: { params: Promise<{ id: string }> }
 ) {
   try {
-    const auth = await requireSession(request, { checkCsrf: true });
+    const auth = await requireHrAccess(request, { checkCsrf: true });
     if (auth.response) return auth.response;
     const actor = auth.user;
 

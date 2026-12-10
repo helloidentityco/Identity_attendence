@@ -11,13 +11,14 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  Receipt,
   Settings,
   Users,
   Wallet,
   X,
 } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
-import { AdminSection, EmployeeSection } from '@/types';
+import { AdminSection, EmployeeSection, ManagerSection } from '@/types';
 import ThemeToggle from '@/components/ThemeToggle';
 
 interface AdminShellProps {
@@ -34,7 +35,17 @@ interface EmployeeShellProps {
   children: React.ReactNode;
 }
 
-type PortalShellProps = AdminShellProps | EmployeeShellProps;
+interface ManagerShellProps {
+  mode: 'manager';
+  managerSection: ManagerSection;
+  setManagerSection: (s: ManagerSection) => void;
+  children: React.ReactNode;
+}
+
+type PortalShellProps =
+  | AdminShellProps
+  | EmployeeShellProps
+  | ManagerShellProps;
 
 const ADMIN_NAV: {
   id: AdminSection;
@@ -47,8 +58,15 @@ const ADMIN_NAV: {
   { id: 'attendance', label: 'Attendance Log', icon: ClipboardList },
   { id: 'leaves', label: 'Leave Management', icon: CalendarCheck },
   { id: 'payroll', label: 'Payroll Management', icon: Wallet },
+  { id: 'expenses', label: 'Daily Expenses', icon: Receipt },
   { id: 'settings', label: 'Security Settings', icon: Settings },
 ];
+
+const MANAGER_NAV: {
+  id: ManagerSection;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}[] = [{ id: 'expenses', label: 'Daily Expenses', icon: Receipt }];
 
 const EMPLOYEE_NAV: {
   id: EmployeeSection;
@@ -79,6 +97,7 @@ export default function PortalShell(props: PortalShellProps) {
   }
 
   const isAdmin = props.mode === 'admin';
+  const isManager = props.mode === 'manager';
   const adminPendingLeavesTotal =
     leaveRequests.filter((r) => r.status === 'Pending').length +
     halfDayRequests.filter((r) => r.status === 'Pending').length;
@@ -89,8 +108,21 @@ export default function PortalShell(props: PortalShellProps) {
   const currentTitle =
     props.mode === 'admin'
       ? ADMIN_NAV.find((n) => n.id === props.adminSection)?.label ?? 'Overview'
-      : EMPLOYEE_NAV.find((n) => n.id === props.employeeSection)?.label ??
-        'Dashboard';
+      : props.mode === 'manager'
+        ? MANAGER_NAV.find((n) => n.id === props.managerSection)?.label ??
+          'Daily Expenses'
+        : EMPLOYEE_NAV.find((n) => n.id === props.employeeSection)?.label ??
+          'Dashboard';
+
+  const managerInitials =
+    currentUser.role === 'manager'
+      ? currentUser.name
+          .split(' ')
+          .map((p) => p[0])
+          .join('')
+          .slice(0, 2)
+          .toUpperCase() || 'MG'
+      : 'MG';
 
   const renderSidebarContent = () => (
     <div className="flex flex-col h-full justify-between">
@@ -109,7 +141,11 @@ export default function PortalShell(props: PortalShellProps) {
         {/* Navigation Links (Strictly isolated per role) */}
         <div className="px-3 py-5">
           <p className="px-3 text-[11px] font-semibold uppercase tracking-wider text-neutral-400 dark:text-neutral-500 mb-2">
-            {isAdmin ? 'Admin Console' : 'Self-Service'}
+            {isAdmin
+              ? 'Admin Console'
+              : isManager
+                ? 'Expense Console'
+                : 'Self-Service'}
           </p>
           <nav className="space-y-1">
             {props.mode === 'admin'
@@ -150,7 +186,34 @@ export default function PortalShell(props: PortalShellProps) {
                     </button>
                   );
                 })
-              : EMPLOYEE_NAV.map((item) => {
+              : props.mode === 'manager'
+                ? MANAGER_NAV.map((item) => {
+                    const Icon = item.icon;
+                    const active = props.managerSection === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          props.setManagerSection(item.id);
+                          setMobileMenuOpen(false);
+                        }}
+                        className={`w-full flex items-center gap-3 px-3 py-2.5 text-sm rounded-lg transition-colors whitespace-nowrap ${
+                          active
+                            ? 'bg-[#0023BC] text-white font-semibold'
+                            : 'text-neutral-600 dark:text-neutral-400 font-medium hover:bg-neutral-100 dark:hover:bg-[#141414] hover:text-[#000000] dark:hover:text-white'
+                        }`}
+                      >
+                        <Icon
+                          className={`w-4 h-4 shrink-0 ${
+                            active ? 'text-[#B8F00F]' : ''
+                          }`}
+                        />
+                        <span className="flex-1 text-left">{item.label}</span>
+                      </button>
+                    );
+                  })
+                : EMPLOYEE_NAV.map((item) => {
                   const Icon = item.icon;
                   const active = props.employeeSection === item.id;
                   return (
@@ -195,7 +258,7 @@ export default function PortalShell(props: PortalShellProps) {
       {/* Bottom Account & Logout */}
       <div className="p-4 border-t border-neutral-200 dark:border-[#222222] space-y-3">
         <div className="flex items-center gap-3 px-1">
-          {!isAdmin && activeEmployee?.avatarUrl ? (
+          {!isAdmin && !isManager && activeEmployee?.avatarUrl ? (
             // eslint-disable-next-line @next/next/no-img-element
             <img
               src={activeEmployee.avatarUrl}
@@ -207,24 +270,43 @@ export default function PortalShell(props: PortalShellProps) {
               className={`w-8 h-8 rounded-lg flex items-center justify-center text-xs font-bold shrink-0 ${
                 isAdmin
                   ? 'bg-[#0023BC] text-white'
-                  : activeEmployee?.avatarColor || 'bg-[#000000] text-white'
+                  : isManager
+                    ? 'bg-[#000000] dark:bg-[#B8F00F] text-white dark:text-[#000000]'
+                    : activeEmployee?.avatarColor || 'bg-[#000000] text-white'
               }`}
             >
               {isAdmin
                 ? 'AD'
-                : activeEmployee?.name
-                    .split(' ')
-                    .map((p) => p[0])
-                    .join('')
-                    .slice(0, 2)}
+                : isManager
+                  ? managerInitials
+                  : activeEmployee?.name
+                      .split(' ')
+                      .map((p) => p[0])
+                      .join('')
+                      .slice(0, 2)}
             </div>
           )}
           <div className="min-w-0">
-            <p className="text-sm font-semibold text-[#000000] dark:text-white truncate">
-              {isAdmin ? 'HR Administrator' : activeEmployee?.name}
-            </p>
+            <div className="flex items-center gap-1.5 min-w-0">
+              <p className="text-sm font-semibold text-[#000000] dark:text-white truncate">
+                {isAdmin
+                  ? 'HR Administrator'
+                  : isManager
+                    ? currentUser.name
+                    : activeEmployee?.name}
+              </p>
+              {isManager && (
+                <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-[#B8F00F]/20 text-[#000000] dark:text-[#B8F00F] shrink-0">
+                  Office Manager
+                </span>
+              )}
+            </div>
             <p className="text-xs text-neutral-500 dark:text-neutral-400 truncate">
-              {isAdmin ? adminEmail : activeEmployee?.designation}
+              {isAdmin
+                ? adminEmail
+                : isManager
+                  ? currentUser.email
+                  : activeEmployee?.designation}
             </p>
           </div>
         </div>
@@ -294,10 +376,10 @@ export default function PortalShell(props: PortalShellProps) {
               >
                 /
               </span>
-              {isAdmin && (
+              {(isAdmin || isManager) && (
                 <>
                   <span className="text-neutral-500 dark:text-neutral-400 whitespace-nowrap hidden md:inline">
-                    Admin Console
+                    {isAdmin ? 'Admin Console' : 'Expense Console'}
                   </span>
                   <span
                     aria-hidden="true"

@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import { motion } from 'motion/react';
 import {
   AlertCircle,
+  Briefcase,
   Clock,
   Eye,
   EyeOff,
@@ -15,7 +16,7 @@ import {
 import { useApp } from '@/context/AppContext';
 import ThemeToggle from '@/components/ThemeToggle';
 
-type LoginTab = 'employee' | 'admin';
+type LoginTab = 'employee' | 'manager' | 'admin';
 
 export default function LoginScreen({
   accessNotice,
@@ -24,7 +25,8 @@ export default function LoginScreen({
   accessNotice?: string;
   onClearNotice?: () => void;
 }) {
-  const { activeStaffCount, loginAsAdmin, loginAsEmployee } = useApp();
+  const { activeStaffCount, loginAsAdmin, loginAsEmployee, loginManager } =
+    useApp();
 
   const [activeTab, setActiveTab] = useState<LoginTab>('employee');
 
@@ -32,6 +34,11 @@ export default function LoginScreen({
   const [empPassword, setEmpPassword] = useState('');
   const [showEmpPassword, setShowEmpPassword] = useState(false);
   const [employeeError, setEmployeeError] = useState('');
+
+  const [mgrEmail, setMgrEmail] = useState('');
+  const [mgrPassword, setMgrPassword] = useState('');
+  const [showMgrPassword, setShowMgrPassword] = useState(false);
+  const [managerError, setManagerError] = useState('');
 
   const [adminEmail, setAdminEmail] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
@@ -50,6 +57,22 @@ export default function LoginScreen({
       const res = await loginAsEmployee(empEmail, empPassword);
       if (!res.ok) {
         setEmployeeError(res.error ?? 'Invalid employee email or password.');
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleManagerSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSubmitting) return;
+    setManagerError('');
+    onClearNotice?.();
+    setIsSubmitting(true);
+    try {
+      const res = await loginManager(mgrEmail, mgrPassword);
+      if (!res.ok) {
+        setManagerError(res.error ?? 'Invalid manager email or password.');
       }
     } finally {
       setIsSubmitting(false);
@@ -200,7 +223,7 @@ export default function LoginScreen({
               <div
                 role="tablist"
                 aria-label="Login portal type"
-                className="mt-5 grid grid-cols-2 gap-1 p-1 bg-neutral-100 dark:bg-[#141414] border border-neutral-200/70 dark:border-[#222222] rounded-lg"
+                className="mt-5 grid grid-cols-3 gap-1 p-1 bg-neutral-100 dark:bg-[#141414] border border-neutral-200/70 dark:border-[#222222] rounded-lg"
               >
                 <button
                   type="button"
@@ -208,16 +231,35 @@ export default function LoginScreen({
                   aria-selected={activeTab === 'employee'}
                   onClick={() => {
                     setActiveTab('employee');
+                    setManagerError('');
                     setAdminError('');
                   }}
-                  className={`inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                  className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
                     activeTab === 'employee'
                       ? 'bg-[#B8F00F] text-[#000000]'
                       : 'text-neutral-600 dark:text-neutral-400 hover:text-[#000000] dark:hover:text-white'
                   }`}
                 >
-                  <UserCheck className="w-3.5 h-3.5" />
+                  <UserCheck className="w-3.5 h-3.5 shrink-0" />
                   <span>Employee Login</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'manager'}
+                  onClick={() => {
+                    setActiveTab('manager');
+                    setEmployeeError('');
+                    setAdminError('');
+                  }}
+                  className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                    activeTab === 'manager'
+                      ? 'bg-[#000000] dark:bg-white text-white dark:text-[#000000]'
+                      : 'text-neutral-600 dark:text-neutral-400 hover:text-[#000000] dark:hover:text-white'
+                  }`}
+                >
+                  <Briefcase className="w-3.5 h-3.5 shrink-0" />
+                  <span>Manager Login</span>
                 </button>
                 <button
                   type="button"
@@ -226,14 +268,15 @@ export default function LoginScreen({
                   onClick={() => {
                     setActiveTab('admin');
                     setEmployeeError('');
+                    setManagerError('');
                   }}
-                  className={`inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                  className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
                     activeTab === 'admin'
                       ? 'bg-[#0023BC] text-white'
                       : 'text-neutral-600 dark:text-neutral-400 hover:text-[#000000] dark:hover:text-white'
                   }`}
                 >
-                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
                   <span>Admin Login</span>
                 </button>
               </div>
@@ -322,6 +365,91 @@ export default function LoginScreen({
                       {isSubmitting
                         ? 'Signing In...'
                         : 'Sign In to Employee Portal'}
+                    </span>
+                  </button>
+                </form>
+              ) : activeTab === 'manager' ? (
+                <form
+                  onSubmit={handleManagerSubmit}
+                  className="mt-6 space-y-4"
+                >
+                  <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                    Sign in with your Office Manager account to manage daily
+                    office expenses and budget recharges.
+                  </p>
+
+                  {managerError && (
+                    <div
+                      role="alert"
+                      className="px-3.5 py-2.5 text-xs font-medium text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-900 rounded-lg flex items-center gap-2"
+                    >
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                      <span>{managerError}</span>
+                    </div>
+                  )}
+
+                  <div>
+                    <label
+                      htmlFor="manager-login-email"
+                      className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1.5"
+                    >
+                      Manager Email
+                    </label>
+                    <input
+                      id="manager-login-email"
+                      type="email"
+                      value={mgrEmail}
+                      onChange={(e) => setMgrEmail(e.target.value)}
+                      placeholder="manager@identity.com"
+                      autoComplete="username"
+                      disabled={isSubmitting}
+                      className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-[#000000] text-[#000000] dark:text-white border border-neutral-300 dark:border-[#2A2A2A] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0023BC]"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="manager-login-password"
+                      className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1.5"
+                    >
+                      Password
+                    </label>
+                    <div className="relative">
+                      <input
+                        id="manager-login-password"
+                        type={showMgrPassword ? 'text' : 'password'}
+                        value={mgrPassword}
+                        onChange={(e) => setMgrPassword(e.target.value)}
+                        placeholder="Enter manager password"
+                        autoComplete="current-password"
+                        disabled={isSubmitting}
+                        className="w-full pl-3.5 pr-10 py-2.5 text-sm bg-white dark:bg-[#000000] text-[#000000] dark:text-white border border-neutral-300 dark:border-[#2A2A2A] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0023BC]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowMgrPassword((prev) => !prev)}
+                        aria-label={
+                          showMgrPassword ? 'Hide password' : 'Show password'
+                        }
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-neutral-400 hover:text-[#000000] dark:hover:text-white"
+                      >
+                        {showMgrPassword ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={isSubmitting}
+                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-[#000000] dark:bg-white dark:text-[#000000] rounded-lg hover:bg-neutral-800 dark:hover:bg-neutral-200 disabled:opacity-60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0023BC] focus-visible:ring-offset-2 dark:focus-visible:ring-offset-[#0A0A0A]"
+                  >
+                    <Lock className="w-4 h-4" />
+                    <span>
+                      {isSubmitting ? 'Signing In...' : 'Sign In as Manager'}
                     </span>
                   </button>
                 </form>

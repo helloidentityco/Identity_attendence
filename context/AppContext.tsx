@@ -161,6 +161,7 @@ interface AppContextValue {
     email: string,
     password: string
   ) => Promise<AuthActionResult>;
+  loginManager: (email: string, password: string) => Promise<AuthActionResult>;
   updateAdminPassword: (
     currentPassword: string,
     newPassword: string,
@@ -300,6 +301,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const loadAuthenticatedData = useCallback(
     async (user: CurrentUser) => {
+      // Strictly isolate manager sessions: never fetch HR, employee, attendance, leave, or payroll endpoints
+      if (user.role === 'manager') {
+        clearDomainData();
+        setApiError(null);
+        setIsLoadingData(false);
+        return;
+      }
+
       setIsLoadingData(true);
       setApiError(null);
       try {
@@ -907,6 +916,52 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           return {
             ok: false,
             error: data?.error || 'Invalid employee email or password.',
+          };
+        }
+
+        setCurrentUser(data.currentUser);
+        setAdminCredentialUpdatedAt(undefined);
+        await loadAuthenticatedData(data.currentUser);
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Network error while signing in.',
+        };
+      }
+    },
+    [loadAuthenticatedData]
+  );
+
+  const loginManager = useCallback(
+    async (email: string, password: string): Promise<AuthActionResult> => {
+      if (!email.trim() || !password) {
+        return {
+          ok: false,
+          error: 'Please enter both your manager email and password.',
+        };
+      }
+      try {
+        const res = await fetch('/api/auth/manager/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          cache: 'no-store',
+          body: JSON.stringify({ email: email.trim(), password }),
+        });
+        const data = await parseJsonSafe<{
+          ok?: boolean;
+          currentUser?: CurrentUser;
+          error?: string;
+        }>(res);
+
+        if (!res.ok || !data?.currentUser) {
+          return {
+            ok: false,
+            error: data?.error || 'Invalid manager email or password.',
           };
         }
 
@@ -2090,6 +2145,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       deleteCompanyOffDay,
       loginAsAdmin,
       loginAsEmployee,
+      loginManager,
       updateAdminPassword,
       logout,
       addEmployee,
@@ -2149,6 +2205,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       deleteCompanyOffDay,
       loginAsAdmin,
       loginAsEmployee,
+      loginManager,
       updateAdminPassword,
       logout,
       addEmployee,
